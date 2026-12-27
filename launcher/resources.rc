@@ -7,8 +7,8 @@
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0,2,4,0
-PRODUCTVERSION 0,2,4,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -21,11 +21,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "BulletsRecomp"
             VALUE "FileDescription", "10.000 Bullets - BulletsRecomp Launcher"
-            VALUE "FileVersion", "0.2.5.0"
+            VALUE "FileVersion", "0.3.0.0"
             VALUE "InternalName", "BulletsRecomp"
             VALUE "OriginalFilename", "BulletsRecomp.exe"
             VALUE "ProductName", "BulletsRecomp"
-            VALUE "ProductVersion", "0.2.5"
+            VALUE "ProductVersion", "0.3.0"
         END
     END
     BLOCK "VarFileInfo"

@@ -1,16 +1,28 @@
 // BulletsRecomp - 10.000 Bullets (PAL, SLES-53481)
-// Remove a tela "Current Video Mode" do fluxo real (videoselect, funcao
-// 0x3693D0): na tela "Select Language" (sub-estado 0), o idioma escolhido ja
-// foi aplicado por 0x2E8A00 antes do teste do botao X. No original o X faz
-// "b 0x36966C" + "sw s0,0x18(s2)" (grava sub-estado 1 = layout Current Video
-// Mode e remonta os widgets em 0x368AD8). O patch troca esse branch por um
-// jump para uma cave (padding de zeros em 0x675C5C, sem referencias no ELF) e
-// troca o delay slot por "addu s4,zero,zero": s4 e o valor de retorno de
-// 0x3693D0 (0 = concluido), exatamente como o caminho "Start Game" (sel==0) em
-// 0x369598. Com retorno 0, 0x369AC0 zera [obj+0x10] e o fluxo 0x368450 vai ao
-// estado 2: encerra os sistemas da tela, registra o fluxo 7 (jogo) via
-// 0x26CDB0(0x7FAE60, 7) e sai do videoselect. A cave apenas restaura a cauda
-// normal de desenho (a0 = s3; 0x3697AC).
+// Remove as telas de idioma e de modo de video do fluxo real (videoselect, funcao
+// 0x3693D0): o idioma fixo e o ingles (id 1 = base do disco, que o patch de
+// traducao pt-BR reescreve) e o jogo segue direto para a historia.
+//
+// 1) "Select Language" (sub-estado 0): em 0x369520 o jogo carrega o idioma da
+//    tabela de 5 ids em 0x794090 (0=ingles, 1=espanhol, 2=frances, 3=alemao,
+//    4=italiano; a ordem do menu e EN, FR, DE, IT, ES) e chama 0x2E8A00(id); em
+//    seguida testa o botao X (pad & 0x4000) para confirmar. O patch troca:
+//      0x369560 lw a0,($v0)       (8C440000) -> ori a0,zero,0       (34040000)
+//               (forca o idioma ingles, id 0, para qualquer indice)
+//      0x36956C andi v0,v0,0x4000 (30424000) -> ori v0,zero,0x4000  (34024000)
+//               (faz o teste do X enxergar sempre "confirmado")
+//    Assim o estado 0 conclui sozinho no primeiro quadro em que roda.
+//
+// 2) "Current Video Mode" (sub-estado 1, layout montado por 0x368AD8): no
+//    original o X faz "b 0x36966C" + "sw s0,0x18(s2)" (grava sub-estado 1). O
+//    patch troca esse branch por um jump para uma cave (padding de zeros em
+//    0x675C5C, sem referencias no ELF) e troca o delay slot por
+//    "addu s4,zero,zero": s4 e o valor de retorno de 0x3693D0 (0 = concluido),
+//    exatamente como o caminho "Start Game" (sel==0) em 0x369598. Com retorno 0,
+//    0x369AC0 zera [obj+0x10] e o fluxo 0x368450 vai ao estado 2: encerra os
+//    sistemas da tela, registra o fluxo 7 (jogo) via 0x26CDB0(0x7FAE60, 7) e
+//    sai do videoselect. A cave apenas restaura a cauda normal de desenho
+//    (a0 = s3; 0x3697AC).
 //   original: 0x369578 b 0x36966C         (1000003C)
 //             0x36957C sw s0,0x18(s2)      (AE500018)
 //   patch:    0x369578 j 0x675C5C         (0819D717)
@@ -19,6 +31,8 @@
 //     0x675C5C addu a0,s3,zero            (02602021)
 //     0x675C60 j 0x3697AC                 (080DA5EB)
 //     0x675C64 nop                        (00000000)
+patch=1,EE,00369560,word,34040000
+patch=1,EE,0036956C,word,34024000
 patch=1,EE,00369578,word,0819D717
 patch=1,EE,0036957C,word,0000A021
 patch=1,EE,00675C5C,word,02602021

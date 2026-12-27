@@ -273,10 +273,15 @@ void normalizeConfig(Config& c) {
     c.volume = std::clamp(c.volume, 0, 100);
     c.runAhead = std::clamp(c.runAhead, 0, 2);
     c.eeSpeed = std::clamp(c.eeSpeed, 100, 400);
-    static const wchar_t* const langs[] = {L"auto", L"en", L"fr", L"de", L"it", L"es"};
-    if (std::find_if(std::begin(langs), std::end(langs), [&](const wchar_t* l) { return c.language == l; }) == std::end(langs)) c.language = L"auto";
     if (c.videoRate != L"pal" && c.videoRate != L"ntsc") c.videoRate = L"pal";
 
+    if (c.hdRemaster) {
+        // Preset HD REMASTER: imagem mais nitida (4x, sharp, sharpest 2D, sem desentrelacamento suave).
+        c.scale = std::max(c.scale, 4);
+        c.look = L"sharp";
+        c.sharp2d = L"sharpest";
+        c.deinterlace = L"off";
+    }
     c.skillPoints = std::clamp(c.skillPoints, 0, 999999);
     c.musicTrack = std::clamp(c.musicTrack, 0, kMusicTrackCount - 1);
     if (c.playSeconds < 0) c.playSeconds = 0;
@@ -357,12 +362,12 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     getBool(L"audio.mute_background", out.muteBackground);
     getInt(L"advanced.run_ahead", out.runAhead);
     getInt(L"advanced.ee_speed", out.eeSpeed);
-    get(L"advanced.language", out.language);
     get(L"video.rate", out.videoRate);
     getBool(L"launch.fast_load", out.fastLoad);
     getBool(L"launch.pc_mode", out.pcMode);
     getBool(L"launch.xbox_buttons", out.xboxButtons);
     getBool(L"launch.unlock_fps", out.unlockFps);
+    getBool(L"launch.hd_remaster", out.hdRemaster);
     getInt(L"mods.skill_points", out.skillPoints);
     getBool(L"mods.ammo50", out.modAmmo50);
     getBool(L"mods.fast_reload", out.modFastReload);
@@ -370,6 +375,7 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     getBool(L"mods.fast_gage_fill", out.modFastGageFill);
     getBool(L"mods.low_damage", out.modLowDamage);
     getBool(L"mods.fast_shoot", out.modFastShoot);
+    getBool(L"mods.fixed_aim", out.modFixedAim);
     getBool(L"launcher.music", out.music);
     getInt(L"launcher.music_track", out.musicTrack);
     getBool(L"launcher.auto_update", out.autoUpdate);
@@ -381,7 +387,6 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     out.sharp2d = toLower(out.sharp2d);
     out.deinterlace = toLower(out.deinterlace);
     out.presentMode = toLower(out.presentMode);
-    out.language = toLower(out.language);
     out.videoRate = toLower(out.videoRate);
     out.iso = trim(out.iso);
     normalizeConfig(out);
@@ -414,12 +419,12 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += L"[advanced]\r\n";
     t += L"run_ahead=" + std::to_wstring(cfg.runAhead) + L"\r\n";
     t += L"ee_speed=" + std::to_wstring(cfg.eeSpeed) + L"\r\n";
-    t += L"language=" + cfg.language + L"\r\n";
     t += L"[launch]\r\n";
     t += std::wstring(L"fast_load=") + (cfg.fastLoad ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"pc_mode=") + (cfg.pcMode ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"xbox_buttons=") + (cfg.xboxButtons ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"unlock_fps=") + (cfg.unlockFps ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"hd_remaster=") + (cfg.hdRemaster ? L"on" : L"off") + L"\r\n";
     t += L"[mods]\r\n";
     t += L"skill_points=" + std::to_wstring(cfg.skillPoints) + L"\r\n";
     t += std::wstring(L"ammo50=") + (cfg.modAmmo50 ? L"on" : L"off") + L"\r\n";
@@ -428,6 +433,7 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += std::wstring(L"fast_gage_fill=") + (cfg.modFastGageFill ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"low_damage=") + (cfg.modLowDamage ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"fast_shoot=") + (cfg.modFastShoot ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"fixed_aim=") + (cfg.modFixedAim ? L"on" : L"off") + L"\r\n";
     t += L"[launcher]\r\n";
     t += std::wstring(L"music=") + (cfg.music ? L"on" : L"off") + L"\r\n";
     t += L"music_track=" + std::to_wstring(cfg.musicTrack) + L"\r\n";
@@ -1520,7 +1526,6 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
     add(cfg.fullscreen ? L"--fullscreen" : L"--window");
     if (cfg.widescreen) add(L"--widescreen");
     if (cfg.runAhead > 0) { add(L"--run-ahead"); add(std::to_wstring(std::clamp(cfg.runAhead, 0, 2))); }
-    if (!cfg.language.empty() && cfg.language != L"auto") { add(L"--language"); add(cfg.language); }
     // 60 Hz nativo: forca o relogio de campos em 59,94 Hz (o disco e PAL/50 Hz; o jogo roda ~20% mais rapido).
     if (cfg.videoRate == L"ntsc") add(L"--ntsc");
     // Patches de dados/codigo gerados pelo build (pnach.py apply -> patches.txt): sem isto o runner abria o ELF
@@ -1544,6 +1549,12 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
         plan.env.emplace_back(L"PS2_TEX_PACK", paths.texpackDir);
     else
         plan.env.emplace_back(L"PS2_TEX_PACK", L"");
+    // Traducao pt-BR dos dialogos: patch de bytes BRDPATCH gerado pelo build e copiado para a pasta do jogo.
+    const std::wstring discPatch = joinPath(paths.gameDir, L"bullets-ptbr-disc.bin");
+    if (fileExists(discPatch))
+        plan.env.emplace_back(L"PS2_DISC_PATCH", discPatch);
+    else
+        plan.env.emplace_back(L"PS2_DISC_PATCH", L"");
     if (cfg.skillPoints > 0)
         plan.env.emplace_back(L"PS2_SKILL_POINTS", std::to_wstring(cfg.skillPoints));
     else
@@ -1555,6 +1566,8 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
     plan.env.emplace_back(L"PS2_FAST_GAGE_FILL", cfg.modFastGageFill ? L"1" : L"");
     plan.env.emplace_back(L"PS2_LOW_DAMAGE", cfg.modLowDamage ? L"1" : L"");
     plan.env.emplace_back(L"PS2_FAST_SHOOT", cfg.modFastShoot ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_FIXED_AIM", cfg.modFixedAim ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_HD_REMASTER", cfg.hdRemaster ? L"1" : L"");
     if (cfg.presentMode == L"fifo" || cfg.presentMode == L"mailbox" || cfg.presentMode == L"immediate")
         plan.env.emplace_back(L"PS2_PRESENT_MODE", cfg.presentMode);
     int ee = std::clamp(cfg.eeSpeed, 100, 400);

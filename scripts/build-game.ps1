@@ -85,5 +85,14 @@ finally {
 }
 
 Write-Host "[build-game] port.sh exit=$code"
+# Traducao pt-BR dos dialogos (patch de bytes BRDPATCH aplicado pelo runtime via PS2_DISC_PATCH).
+$ptbrDisc = Join-Path $PSScriptRoot '..\patches\bullets-ptbr-disc.bin'
+if ($code -eq 0 -and (Test-Path -LiteralPath $ptbrDisc)) {
+    $gameDir = Join-Path $backend ('games\' + $Name)
+    if (Test-Path -LiteralPath $gameDir) {
+        Copy-Item -LiteralPath $ptbrDisc -Destination (Join-Path $gameDir 'bullets-ptbr-disc.bin') -Force
+        Write-Host '[build-game] traducao pt-BR: bullets-ptbr-disc.bin copiada para a pasta do jogo'
+    }
+}
 if (Test-Path -LiteralPath $logWin) { Get-Content -LiteralPath $logWin -Tail 30 }
 exit $code

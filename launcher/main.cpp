@@ -83,7 +83,7 @@ constexpr float kOptTileGap = 8.0f;
 constexpr float kOptTileW = (kOptR - kOptL - 3.0f * kOptTileGap) / 4.0f; // 189
 constexpr float kOptComboY = 140.0f, kOptComboH = 27.0f, kOptComboPitch = 48.0f;
 constexpr float kOptRowTogY = 368.0f, kOptRowTogH = 30.0f;
-constexpr float kOptTogW = (kOptR - kOptL - 2.0f * kOptTileGap) / 3.0f; // 254,67
+constexpr float kOptTogW = (kOptR - kOptL - 3.0f * kOptTileGap) / 4.0f; // 189
 constexpr float kCardHeadH = 28.0f;
 constexpr float kLowY = 420.0f, kLowH = 208.0f;               // 420..628
 constexpr float kExtrasX = kRightX, kExtrasW = 390.0f;        // 416..806
@@ -91,11 +91,11 @@ constexpr float kUpdatesX = kRightX + kExtrasW + 10.0f, kUpdatesW = kRightR - kU
 constexpr float kPlayX = kRightX, kPlayY = 636.0f, kPlayW = kRightW, kPlayH = 54.0f; // 636..690
 constexpr float kGearX = kW - 176.0f, kGearW = 44.0f;
 
-// Cartao EXTRAS & PROGRESSO / MODS: grade 3+3 de chips compactos (6 mods de jogo)
+// Cartao EXTRAS & PROGRESSO / MODS: grade 4+4 de chips compactos (7 mods de jogo)
 constexpr float kModX0 = kExtrasX + 14.0f;                    // 430
 constexpr float kModInnerW = kExtrasW - 28.0f;                // 362
 constexpr float kModGap = 6.0f;
-constexpr float kModW = (kModInnerW - 2.0f * kModGap) / 3.0f; // ~116,67
+constexpr float kModW = (kModInnerW - 3.0f * kModGap) / 4.0f; // 86,0
 constexpr float kModRow1Y = 506.0f, kModRow2Y = 532.0f, kModH = 22.0f;
 constexpr float kExtrasBtnY = 588.0f;
 
@@ -105,8 +105,8 @@ enum Act : int {
     ACT_BROWSE_ISO, ACT_DETECT_ISO,
     ACT_TOGGLE_FAST, ACT_TOGGLE_PC, ACT_TOGGLE_XBOX, ACT_TOGGLE_UNLOCK,
     ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE, ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE,
-    ACT_MOD_FAST_SHOOT,
-    ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL,
+    ACT_MOD_FAST_SHOOT, ACT_MOD_FIXED_AIM,
+    ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL, ACT_TOGGLE_HD,
     ACT_TOGGLE_MUSIC, ACT_TRACK_PREV, ACT_TRACK_NEXT,
     ACT_TOGGLE_AUTO_UPDATE, ACT_CHECK_UPDATE, ACT_OPEN_REPO,
     ACT_PLAY, ACT_BUILD, ACT_CANCEL_BUILD, ACT_OPEN_LOGS, ACT_OPEN_SAVES,
@@ -116,7 +116,7 @@ enum Act : int {
 
 enum ComboId : int {
     CB_RENDERER = 0, CB_SCALE, CB_VIDEO_RATE, CB_EE_SPEED, CB_LOOK, CB_SHARP2D, CB_PRESENT, CB_DEINT,
-    CB_RUN_AHEAD, CB_LANGUAGE, CB_SKILL, CB_GEAR_MENU, CB_COUNT
+    CB_RUN_AHEAD, CB_SKILL, CB_GEAR_MENU, CB_COUNT
 };
 
 struct Opt {
@@ -167,14 +167,6 @@ const Opt kRunAhead[] = {
     {L"Desligado (0)", L"0"},
     {L"1 quadro (menos latência)", L"1"},
     {L"2 quadros (máx.)", L"2"},
-};
-const Opt kLanguages[] = {
-    {L"Automático (tela do jogo)", L"auto"},
-    {L"English", L"en"},
-    {L"Español", L"es"},
-    {L"Français", L"fr"},
-    {L"Deutsch", L"de"},
-    {L"Italiano", L"it"},
 };
 
 // ---------------------------------------------------------------------------
@@ -800,7 +792,6 @@ gd::RectF App::comboRect(int id) const {
         case CB_PRESENT: return grid(3, 0);
         case CB_DEINT: return grid(3, 1);
         case CB_RUN_AHEAD: return grid(4, 0);
-        case CB_LANGUAGE: return grid(4, 1);
         case CB_SKILL: return gd::RectF(kExtrasX + 14.0f, 467.0f, 122.0f, 27.0f);
         case CB_GEAR_MENU: return gd::RectF(kGearX, 0.0f, kGearW, kTitleH);
         default: return gd::RectF(0, 0, 0, 0);
@@ -808,8 +799,8 @@ gd::RectF App::comboRect(int id) const {
 }
 
 gd::RectF App::modChipRect(int idx) const {
-    if (idx < 3) return gd::RectF(kModX0 + (float)idx * (kModW + kModGap), kModRow1Y, kModW, kModH);
-    return gd::RectF(kModX0 + (float)(idx - 3) * (kModW + kModGap), kModRow2Y, kModW, kModH);
+    if (idx < 4) return gd::RectF(kModX0 + (float)idx * (kModW + kModGap), kModRow1Y, kModW, kModH);
+    return gd::RectF(kModX0 + (float)(idx - 4) * (kModW + kModGap), kModRow2Y, kModW, kModH);
 }
 
 std::wstring App::updateButtonLabel() const {
@@ -908,19 +899,20 @@ void App::buildHots(gd::Graphics& g) {
     for (int i = 0; i < 4; ++i)
         add(row1Acts[i], kOptL + (float)i * (kOptTileW + kOptTileGap), kOptRow1Y, kOptTileW, kOptRow1H);
     static const int combos[] = {CB_RENDERER, CB_SCALE, CB_VIDEO_RATE, CB_EE_SPEED, CB_LOOK, CB_SHARP2D,
-                                 CB_PRESENT, CB_DEINT, CB_RUN_AHEAD, CB_LANGUAGE, CB_SKILL};
+                                 CB_PRESENT, CB_DEINT, CB_RUN_AHEAD, CB_SKILL};
     for (int id : combos) {
         const gd::RectF r = comboRect(id);
         add(ACT_COMBO_BASE + id, r.X, r.Y, r.Width, r.Height);
     }
-    static const int rowTogActs[3] = {ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL, ACT_TOGGLE_MUSIC};
-    for (int i = 0; i < 3; ++i)
+    static const int rowTogActs[4] = {ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL, ACT_TOGGLE_MUSIC, ACT_TOGGLE_HD};
+    for (int i = 0; i < 4; ++i)
         add(rowTogActs[i], kOptL + (float)i * (kOptTogW + kOptTileGap), kOptRowTogY, kOptTogW, kOptRowTogH);
 
-    // EXTRAS & PROGRESSO: 6 mods de jogo + musica + atalhos
-    static const int modActs[6] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
-                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT};
-    for (int i = 0; i < 6; ++i) {
+    // EXTRAS & PROGRESSO: 7 mods de jogo + musica + atalhos
+    static const int modActs[7] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT,
+                                   ACT_MOD_FIXED_AIM};
+    for (int i = 0; i < 7; ++i) {
         const gd::RectF r = modChipRect(i);
         add(modActs[i], r.X, r.Y, r.Width, r.Height);
     }
@@ -974,7 +966,6 @@ void App::getComboOptions(int id, std::vector<Opt>& out, int& selected) const {
         case CB_VIDEO_RATE: fillFrom(kVideoRates, sizeof(kVideoRates) / sizeof(kVideoRates[0]), cfg_.videoRate); break;
         case CB_EE_SPEED: fillFrom(kEeSpeeds, sizeof(kEeSpeeds) / sizeof(kEeSpeeds[0]), std::to_wstring(cfg_.eeSpeed)); break;
         case CB_RUN_AHEAD: fillFrom(kRunAhead, sizeof(kRunAhead) / sizeof(kRunAhead[0]), std::to_wstring(cfg_.runAhead)); break;
-        case CB_LANGUAGE: fillFrom(kLanguages, sizeof(kLanguages) / sizeof(kLanguages[0]), cfg_.language); break;
         case CB_GEAR_MENU: {
             auto addItem = [&](const wchar_t* label, int act) {
                 Opt o; o.label = label; o.value = L"act:" + std::to_wstring(act); out.push_back(o);
@@ -1029,7 +1020,6 @@ void App::applyComboValue(int id, const std::wstring& value) {
         case CB_VIDEO_RATE: cfg_.videoRate = value; break;
         case CB_EE_SPEED: cfg_.eeSpeed = _wtoi(value.c_str()); break;
         case CB_RUN_AHEAD: cfg_.runAhead = _wtoi(value.c_str()); break;
-        case CB_LANGUAGE: cfg_.language = value; break;
         case CB_GEAR_MENU:
             if (value.rfind(L"act:", 0) == 0) {
                 const int act = _wtoi(value.c_str() + 4);
@@ -1051,9 +1041,6 @@ void App::applyComboValue(int id, const std::wstring& value) {
     } else if (id == CB_RUN_AHEAD) {
         logLine(cfg_.runAhead > 0 ? (L"Run-ahead: " + std::to_wstring(cfg_.runAhead) + L" quadro(s).")
                                   : L"Run-ahead desligado.");
-    } else if (id == CB_LANGUAGE) {
-        logLine(cfg_.language == L"auto" ? L"Idioma do jogo: automático (tela de seleção do jogo)."
-                                         : L"Idioma do jogo: " + cfg_.language + L" (--language).");
     }
     onConfigChanged();
 }
@@ -1465,16 +1452,16 @@ void App::drawModChip(gd::Graphics& g, Painter& p, float x, float y, float w, fl
     fillChamferGrad(g, x, y, w, h, 5.0f, top, bot);
     strokeChamfer(g, x, y, w, h, 5.0f,
                   col(on ? (hov ? 0x7A8CA6 : 0x5C6B80) : (hov ? 0x3F4A59 : 0x28313C)), 1.0f);
-    if (on) fillRound(g, x + 5.0f, y + 4.0f, 2.5f, h - 8.0f, 1.25f, col(kRedHi));
-    const float lx = x + w - 12.0f, ly = y + h / 2.0f;
+    if (on) fillRound(g, x + 4.0f, y + 4.0f, 2.5f, h - 8.0f, 1.25f, col(kRedHi));
+    const float lx = x + w - 9.0f, ly = y + h / 2.0f;
     if (on) {
         gd::SolidBrush b(col(kRedHi));
-        g.FillEllipse(&b, lx - 3.0f, ly - 3.0f, 6.0f, 6.0f);
+        g.FillEllipse(&b, lx - 2.5f, ly - 2.5f, 5.0f, 5.0f);
     } else {
-        gd::Pen pen(col(0x46525F), 1.2f);
-        g.DrawEllipse(&pen, lx - 3.0f, ly - 3.0f, 6.0f, 6.0f);
+        gd::Pen pen(col(0x46525F), 1.1f);
+        g.DrawEllipse(&pen, lx - 2.5f, ly - 2.5f, 5.0f, 5.0f);
     }
-    const float tx = x + 12.0f, maxW = w - 12.0f - 19.0f - 4.0f;
+    const float tx = x + 9.0f, maxW = w - 9.0f - 14.0f;
     p.textMid(tx, ly, *fFieldLabel_, col(on ? kText : 0xAEB8C4), p.fit(*fFieldLabel_, label, maxW));
 }
 
@@ -1607,7 +1594,6 @@ void App::drawCardOptim(gd::Graphics& g, Painter& p) {
         {CB_PRESENT, L"APRESENTAÇÃO (V-SYNC)"},
         {CB_DEINT, L"DESENTRELAÇAMENTO"},
         {CB_RUN_AHEAD, L"RUN-AHEAD (LATÊNCIA)"},
-        {CB_LANGUAGE, L"IDIOMA DO JOGO"},
     };
     for (const Def& d : defs) {
         const gd::RectF r = comboRect(d.id);
@@ -1622,6 +1608,8 @@ void App::drawCardOptim(gd::Graphics& g, Painter& p) {
                    L"Tela cheia", L"", cfg_.fullscreen, ACT_TOGGLE_FULL);
     drawToggleTile(g, p, kOptL + 2.0f * (kOptTogW + kOptTileGap), kOptRowTogY, kOptTogW, kOptRowTogH,
                    L"Música do launcher", L"", cfg_.music, ACT_TOGGLE_MUSIC);
+    drawToggleTile(g, p, kOptL + 3.0f * (kOptTogW + kOptTileGap), kOptRowTogY, kOptTogW, kOptRowTogH,
+                   L"HD REMASTER", L"", cfg_.hdRemaster, ACT_TOGGLE_HD);
 }
 
 void App::drawCardExtras(gd::Graphics& g, Painter& p) {
@@ -1641,15 +1629,18 @@ void App::drawCardExtras(gd::Graphics& g, Painter& p) {
         p.text(tx, 481.5f, *fSmall_, col(kMuted), p.fit(*fSmall_, sub, innerR - tx));
     }
 
-    // Mods de jogo (6 chips): valem ao iniciar o jogo (viram PS2_* no plano de execucao)
+    // Mods de jogo (7 chips): valem ao iniciar o jogo (viram PS2_* no plano de execucao)
     p.text(innerL + 1.0f, 503.0f, *fFieldLabel_, col(0x8B97A7), L"MODS DE JOGO (APLICADOS AO INICIAR)");
-    static const wchar_t* const modLabels[6] = {L"MUNIÇÃO 50", L"RECARGA RÁPIDA", L"STAMINA LONGA",
-                                                L"ENCHA RÁPIDO", L"MENOS DANO", L"TIRO RÁPIDO"};
-    const bool modStates[6] = {cfg_.modAmmo50, cfg_.modFastReload, cfg_.modSlowGageDrain,
-                               cfg_.modFastGageFill, cfg_.modLowDamage, cfg_.modFastShoot};
-    static const int modActs[6] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
-                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT};
-    for (int i = 0; i < 6; ++i) {
+    static const wchar_t* const modLabels[7] = {L"MUNIÇÃO 50", L"RECARGA RÁPIDA", L"STAMINA LONGA",
+                                                L"ENCHA RÁPIDO", L"MENOS DANO", L"TIRO RÁPIDO",
+                                                L"MIRA FIXA"};
+    const bool modStates[7] = {cfg_.modAmmo50, cfg_.modFastReload, cfg_.modSlowGageDrain,
+                               cfg_.modFastGageFill, cfg_.modLowDamage, cfg_.modFastShoot,
+                               cfg_.modFixedAim};
+    static const int modActs[7] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT,
+                                   ACT_MOD_FIXED_AIM};
+    for (int i = 0; i < 7; ++i) {
         const gd::RectF r = modChipRect(i);
         drawModChip(g, p, r.X, r.Y, r.Width, r.Height, modLabels[i], modStates[i], modActs[i]);
     }
@@ -1687,7 +1678,7 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
     drawCard(g, p, kUpdatesX, kLowY, kUpdatesW, kLowH, L"GITHUB UPDATES & COMUNIDADE", L"REPO OFICIAL", 2);
     const float innerL = kUpdatesX + 14.0f, innerR = kRightR - 14.0f; // 830..1210
 
-    p.text(innerL, 454.5f, *fBodyBold_, col(kText), L"VERSÃO " + std::wstring(kLauncherVersion) + L" · BETA");
+    p.text(innerL, 454.5f, *fBodyBold_, col(kText), L"VERSÃO " + std::wstring(kLauncherVersion));
     {
         gd::Color stc = col(kTextDim);
         if (updateChecking_) stc = col(0x9FB6D6);
@@ -1740,10 +1731,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• 6 mods em MODS: novidade TIRO RÁPIDO (disparo na hora e rajada ao segurar)",
-        L"• “MEMORY CARD” vira “SAVE DATA” e mensagens de save traduzidas para pt-BR",
-        L"• Botões Xbox também nos diálogos, SAVE/LOAD e BATTLE PREPARATION",
-        L"• Launcher 0.2.5 · patches .pnach (código e tradução) aplicados no preparo do port",
+        L"• 7 mods em MODS: novidade MIRA FIXA (R1) travando o Critical Shot no alvo",
+        L"• Sem opção de idioma: seleção pulada e patch de tradução pt-BR aplicado no jogo",
+        L"• Save sem “(8MB)” e HD REMASTER (4x, sharpest 2D, sem desentrelaçamento)",
+        L"• Launcher 0.3.0 · patches .pnach aplicados no preparo do port",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
@@ -1961,6 +1952,16 @@ void App::activate(int act) {
             logLine(cfg_.modFastShoot ? L"Mod Tiro rápido ligado: o toque dispara na hora e segurar o botão de tiro dá rajada (vale ao iniciar o jogo)."
                                       : L"Mod Tiro rápido desligado.");
             break;
+        case ACT_MOD_FIXED_AIM:
+            cfg_.modFixedAim = !cfg_.modFixedAim; onConfigChanged();
+            logLine(cfg_.modFixedAim ? L"Mod Mira fixa ligado: ao mirar com R1 o Critical Shot fica travado no alvo (vale ao iniciar o jogo)."
+                                     : L"Mod Mira fixa desligado.");
+            break;
+        case ACT_TOGGLE_HD:
+            cfg_.hdRemaster = !cfg_.hdRemaster; onConfigChanged();
+            logLine(cfg_.hdRemaster ? L"HD REMASTER ligado: escala 4x, nitidez máxima (sharp/sharpest 2D) e sem desentrelaçamento."
+                                    : L"HD REMASTER desligado: volta às opções de imagem escolhidas.");
+            break;
         case ACT_TOGGLE_WIDE:
             cfg_.widescreen = !cfg_.widescreen; onConfigChanged();
             logLine(cfg_.widescreen ? L"Widescreen 16:9 ligado." : L"Widescreen 16:9 desligado.");
@@ -2017,7 +2018,7 @@ void App::activate(int act) {
             openPath(paths_.savesDir);
             break;
         case ACT_ACHIEVEMENTS:
-            MessageBoxW(hwnd_, L"As conquistas e os troféus de 10.000 Bullets ainda não são monitorados nesta beta do port.", kGameTitle, MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(hwnd_, L"As conquistas e os troféus de 10.000 Bullets ainda não são monitorados nesta versão do port.", kGameTitle, MB_OK | MB_ICONINFORMATION);
             break;
         default: break;
     }

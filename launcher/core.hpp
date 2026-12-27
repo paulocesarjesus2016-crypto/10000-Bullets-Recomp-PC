@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.2.5";
+constexpr const wchar_t* kLauncherVersion = L"0.3.0";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -41,9 +41,9 @@ struct Config {
     bool muteBackground = false;         // keys.ini mute_in_background
     int runAhead = 0;                    // 0..2                     -> --run-ahead (0 = omite)
     int eeSpeed = 100;                   // 100..400 (%)             -> PS2_EE_SPEED (100 = omite)
-    std::wstring language = L"auto";     // auto|en|fr|de|it|es      -> --language (auto = omite)
     std::wstring videoRate = L"pal";     // pal|ntsc                 -> --ntsc (NTSC 60 Hz nativo, jogo ~20% mais r�pido); pal = rel�gio PAL 50 Hz
     bool unlockFps = false;              // FPS sem limite (60 Hz+)   -> PS2_NO_LIMIT=1 (sem espera pelo rel�gio/tela)
+    bool hdRemaster = false;             // HD REMASTER: escala 4x + sharpest 2D + sem desentrelacar (PS2_HD_REMASTER=1)
 
     // [launch] otimizações e modo PC
     bool fastLoad = true;                // PS2_CD_FAST=1 (carregamento acelerado)
@@ -57,6 +57,7 @@ struct Config {
     bool modFastGageFill = false;        // PS2_FAST_GAGE_FILL=1 : Gun Gage enche 5x mais rapido em qualquer dificuldade
     bool modLowDamage = false;           // PS2_LOW_DAMAGE=1    : dano no HP reduzido a 10% para todos os personagens
     bool modFastShoot = false;           // PS2_FAST_SHOOT=1    : tiro rapido (disparo imediato e rajada segurando o botao de tiro)
+    bool modFixedAim = false;            // PS2_FIXED_AIM=1     : mira fixa ao mirar com R1
     // [launcher]
     bool music = true;                   // música no launcher (extraída da ISO do usuário)
     int musicTrack = kDefaultMusicTrack; // 0..19 (padrão 2 = "Junk! Junk! Junk!")

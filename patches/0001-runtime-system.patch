@@ -1,5 +1,89 @@
+diff --git a/runtime/src/disc.cpp b/runtime/src/disc.cpp
+index 2ba8047..62060f8 100644
+--- a/runtime/src/disc.cpp
++++ b/runtime/src/disc.cpp
+@@ -13,6 +13,7 @@
+ #include <map>
+ #include <set>
+ #include <string_view>
++#include <vector>
+ 
+ namespace ps2::disc {
+ 
+@@ -182,6 +183,63 @@ bool is_open() { return static_cast<bool>(g_reader); }
+ static std::atomic<std::uint64_t> g_sectors_read{0};
+ std::uint64_t sectors_read() { return g_sectors_read.load(std::memory_order_relaxed); }
+ 
++// Substituicoes de bytes lidas da ISO antes de entregar ao jogo (PS2_DISC_PATCH=<arquivo>).
++// Formato: "BRDPATCH" (8 bytes), uint32 quantidade, e para cada trecho uint64 offset no
++// arquivo da imagem, uint32 tamanho e os bytes. Usado pela traducao pt-BR dos dialogos
++// (FILE.BIN) sem alterar a ISO nem os arquivos do jogo.
++struct DiscPatch {
++    std::uint64_t offset = 0;
++    std::vector<std::uint8_t> data;
++};
++
++const std::vector<DiscPatch> &disc_patches() {
++    static const std::vector<DiscPatch> patches = [] {
++        std::vector<DiscPatch> out;
++        const std::string path = os::env("PS2_DISC_PATCH");
++        if (path.empty()) return out;
++        std::FILE *f = os::open(path, "rb");
++        if (!f) {
++            std::fprintf(stderr, "[disc] PS2_DISC_PATCH: nao consegui abrir %s\n", path.c_str());
++            return out;
++        }
++        char magic[8];
++        std::uint32_t count = 0;
++        if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "BRDPATCH", 8) != 0 ||
++            std::fread(&count, 4, 1, f) != 1) {
++            std::fprintf(stderr, "[disc] PS2_DISC_PATCH: cabecalho invalido em %s\n", path.c_str());
++            std::fclose(f);
++            return out;
++        }
++        for (std::uint32_t i = 0; i < count; ++i) {
++            std::uint64_t off = 0;
++            std::uint32_t len = 0;
++            if (std::fread(&off, 8, 1, f) != 1 || std::fread(&len, 4, 1, f) != 1) break;
++            DiscPatch p;
++            p.offset = off;
++            p.data.resize(len);
++            if (len && std::fread(p.data.data(), 1, len, f) != len) break;
++            out.push_back(std::move(p));
++        }
++        std::fclose(f);
++        std::size_t total = 0;
++        for (const auto &p : out) total += p.data.size();
++        std::fprintf(stderr, "[disc] PS2_DISC_PATCH: %zu trecho(s), %zu bytes de %s\n", out.size(), total, path.c_str());
++        return out;
++    }();
++    return patches;
++}
++
++void apply_disc_patches(std::uint64_t offset, std::uint8_t *data, std::size_t len) {
++    const auto &patches = disc_patches();
++    for (const auto &p : patches) {
++        const std::uint64_t p0 = p.offset, p1 = p.offset + p.data.size();
++        const std::uint64_t r0 = offset, r1 = offset + len;
++        if (p1 <= r0 || p0 >= r1) continue;
++        const std::uint64_t a = std::max(p0, r0), b = std::min(p1, r1);
++        std::memcpy(data + (a - r0), p.data.data() + (a - p0), static_cast<std::size_t>(b - a));
++    }
++}
++
+ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
+     if (!g_reader) return false;
+     g_sectors_read.fetch_add(count, std::memory_order_relaxed);
+@@ -195,6 +253,7 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
+         if (ms > hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] disc read of %u sectors at sector %u (%.1f MB) took %.1f ms\n", count, sector, want / 1048576.0, ms);
+     }
+     if (got < want) std::memset(static_cast<std::uint8_t *>(out) + got, 0, want - got);
++    if (want) apply_disc_patches(static_cast<std::uint64_t>(sector) * kSector, static_cast<std::uint8_t *>(out), want);
+     // A game on a two-layer disc reads the second layer with the same sector numbers, which simply continue: the layer
+     // boundary is not a gap in the image. Say so once, and say it when a read comes back short (the rest is filled with
+     // zeros, which would otherwise go unnoticed). PS2_TRACE_DISC=1 prints every read in layer 1 and past the 4 GiB line.
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..5707721 100644
+index c79a457..f8d95e4 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -52,6 +52,7 @@
@@ -10,7 +94,7 @@ index c79a457..5707721 100644
  #include <stdexcept>
  #ifndef __EMSCRIPTEN__
  #include <condition_variable>
-@@ -353,6 +354,279 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -353,6 +354,295 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -165,10 +249,26 @@ index c79a457..5707721 100644
 +        }
 +    }
 +
-+    if (!ammo50 && !fast_reload && !fast_shoot) return;
++    static const bool fixed_aim = env_flag("PS2_FIXED_AIM");
++    if (!ammo50 && !fast_reload && !fast_shoot && !fixed_aim) return;
 +    static bool logged_ammo = false, logged_reload = false, logged_shoot = false;
 +    const std::uint32_t mgr = ld32(0x802810u);
 +    if (mgr < 0x100000u || mgr >= 0x01FFF000u) return;   // fora do jogo / boot
++    if (fixed_aim) {
++        // MIRA FIXA: enquanto o jogador mira com R1 e ha alvo travado, o bloco de mira do
++        // gerenciador (+0x130 ativo, +0x134 alvo valido, +0x138 estreitamento 0..1 do marca,
++        // +0x320 janela do "Critical Shot") e mantido no ponto fixo: +0x138 = 1.0 e +0x320 = 1.
++        if (ld32(mgr + 0x130u) != 0 && ld32(mgr + 0x134u) != 0) {
++            static bool logged_aim = false;
++            store_f32(mgr + 0x138u, 1.0f);
++            st32(mgr + 0x320u, 1u);
++            if (!logged_aim) {
++                logged_aim = true;
++                std::fprintf(stderr, "[mod] frame %llu: mira fixa ativada (PS2_FIXED_AIM)\n",
++                             static_cast<unsigned long long>(g_frames));
++            }
++        }
++    }
 +    if (fast_shoot) {
 +        // O jogador alterna entre as pistolas (+0x574). Nos estados de disparo +0x577 = 1..4 o
 +        // progresso +0x578 sobe ate o limiar de +0x579 (0x10) e, quando ha tiro pedido
@@ -290,7 +390,7 @@ index c79a457..5707721 100644
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -374,6 +648,7 @@ void apply_patches(bool boot) {
+@@ -374,6 +664,7 @@ void apply_patches(bool boot) {
              const Patch &p = g_options.wide_patches[i];
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
@@ -298,7 +398,7 @@ index c79a457..5707721 100644
  }
  
  // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
-@@ -988,6 +1263,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
+@@ -988,6 +1279,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
      }
  }
  
@@ -353,7 +453,7 @@ index c79a457..5707721 100644
  }
  
  bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-@@ -1045,7 +1368,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+@@ -1045,7 +1384,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
              }
          }
      }
