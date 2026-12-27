@@ -275,6 +275,7 @@ void normalizeConfig(Config& c) {
     c.eeSpeed = std::clamp(c.eeSpeed, 100, 400);
     static const wchar_t* const langs[] = {L"auto", L"en", L"fr", L"de", L"it", L"es"};
     if (std::find_if(std::begin(langs), std::end(langs), [&](const wchar_t* l) { return c.language == l; }) == std::end(langs)) c.language = L"auto";
+    if (c.videoRate != L"pal" && c.videoRate != L"ntsc") c.videoRate = L"pal";
 
     c.skillPoints = std::clamp(c.skillPoints, 0, 999999);
     c.musicTrack = std::clamp(c.musicTrack, 0, kMusicTrackCount - 1);
@@ -357,9 +358,11 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     getInt(L"advanced.run_ahead", out.runAhead);
     getInt(L"advanced.ee_speed", out.eeSpeed);
     get(L"advanced.language", out.language);
+    get(L"video.rate", out.videoRate);
     getBool(L"launch.fast_load", out.fastLoad);
     getBool(L"launch.pc_mode", out.pcMode);
     getBool(L"launch.xbox_buttons", out.xboxButtons);
+    getBool(L"launch.unlock_fps", out.unlockFps);
     getInt(L"mods.skill_points", out.skillPoints);
     getBool(L"launcher.music", out.music);
     getInt(L"launcher.music_track", out.musicTrack);
@@ -373,6 +376,7 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     out.deinterlace = toLower(out.deinterlace);
     out.presentMode = toLower(out.presentMode);
     out.language = toLower(out.language);
+    out.videoRate = toLower(out.videoRate);
     out.iso = trim(out.iso);
     normalizeConfig(out);
     return true;
@@ -396,6 +400,7 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += L"sharp_2d=" + cfg.sharp2d + L"\r\n";
     t += L"deinterlace=" + cfg.deinterlace + L"\r\n";
     t += L"present_mode=" + cfg.presentMode + L"\r\n";
+    t += L"rate=" + cfg.videoRate + L"\r\n";
     t += L"[audio]\r\n";
     t += L"volume=" + std::to_wstring(cfg.volume) + L"\r\n";
     t += std::wstring(L"mute=") + (cfg.mute ? L"on" : L"off") + L"\r\n";
@@ -408,6 +413,7 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += std::wstring(L"fast_load=") + (cfg.fastLoad ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"pc_mode=") + (cfg.pcMode ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"xbox_buttons=") + (cfg.xboxButtons ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"unlock_fps=") + (cfg.unlockFps ? L"on" : L"off") + L"\r\n";
     t += L"[mods]\r\n";
     t += L"skill_points=" + std::to_wstring(cfg.skillPoints) + L"\r\n";
     t += L"[launcher]\r\n";
@@ -1475,6 +1481,8 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
     if (cfg.widescreen) add(L"--widescreen");
     if (cfg.runAhead > 0) { add(L"--run-ahead"); add(std::to_wstring(std::clamp(cfg.runAhead, 0, 2))); }
     if (!cfg.language.empty() && cfg.language != L"auto") { add(L"--language"); add(cfg.language); }
+    // 60 Hz nativo: forca o relogio de campos em 59,94 Hz (o disco e PAL/50 Hz; o jogo roda ~20% mais rapido).
+    if (cfg.videoRate == L"ntsc") add(L"--ntsc");
 
     plan.exe = paths.runnerExe;
     plan.args = a;
@@ -1500,6 +1508,8 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
         plan.env.emplace_back(L"PS2_PRESENT_MODE", cfg.presentMode);
     int ee = std::clamp(cfg.eeSpeed, 100, 400);
     if (ee != 100) plan.env.emplace_back(L"PS2_EE_SPEED", std::to_wstring(ee));
+    // FPS sem limite (60 Hz+): remove a espera pelo relogio/tela; o som fica fora de passo (opcao explicita).
+    plan.env.emplace_back(L"PS2_NO_LIMIT", cfg.unlockFps ? L"1" : L"");
     if (fileExists(paths.compilerExe)) plan.env.emplace_back(L"PS2_VU_CXX", paths.compilerExe);
 
     plan.ok = true;

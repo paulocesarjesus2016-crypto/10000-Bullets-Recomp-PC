@@ -207,6 +207,8 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
     sample.runAhead = 2;
     sample.eeSpeed = 200;
     sample.language = L"fr";
+    sample.videoRate = L"ntsc";
+    sample.unlockFps = true;
     sample.fastLoad = false;
     sample.pcMode = false;
     sample.xboxButtons = false;
@@ -225,6 +227,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                     loaded.widescreen && loaded.fullscreen && loaded.look == L"crisp_edges" && loaded.sharp2d == L"sharpest" &&
                     loaded.deinterlace == L"blend" && loaded.presentMode == L"fifo" && loaded.volume == 73 && loaded.mute &&
                     loaded.muteBackground && loaded.runAhead == 2 && loaded.eeSpeed == 200 && loaded.language == L"fr" &&
+                    loaded.videoRate == L"ntsc" && loaded.unlockFps &&
                     !loaded.fastLoad && !loaded.pcMode && !loaded.xboxButtons && loaded.skillPoints == 12345 &&
                     !loaded.music && loaded.musicTrack == 4 && !loaded.autoUpdate &&
                     loaded.playSeconds == 4567 && loaded.lastPlayed == 1766800000LL;
@@ -237,7 +240,8 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && loaded.renderer == L"pcsx2" && loaded.scale == 1 && !loaded.widescreen && !loaded.fullscreen &&
              loaded.look == L"sharp_edges" && loaded.sharp2d == L"sharp" && loaded.deinterlace == L"auto" &&
              loaded.presentMode == L"auto" && loaded.volume == 100 && !loaded.mute && !loaded.muteBackground &&
-             loaded.runAhead == 0 && loaded.eeSpeed == 100 && loaded.language == L"auto" && loaded.name == L"10000bullets" &&
+             loaded.runAhead == 0 && loaded.eeSpeed == 100 && loaded.language == L"auto" &&
+             loaded.videoRate == L"pal" && !loaded.unlockFps && loaded.name == L"10000bullets" &&
              loaded.fastLoad && loaded.pcMode && loaded.xboxButtons && loaded.skillPoints == 5000 &&
              loaded.music && loaded.musicTrack == kDefaultMusicTrack && loaded.autoUpdate &&
              loaded.playSeconds == 0 && loaded.lastPlayed == 0;
@@ -275,6 +279,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         c.runAhead = 9;
         c.eeSpeed = 9999;
         c.language = L"xx";
+        c.videoRate = L"xx";
         c.presentMode = L"bogus";
         c.look = L"bogus";
         c.sharp2d = L"bogus";
@@ -285,7 +290,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         c.lastPlayed = -5;
         normalizeConfig(c);
         bool ok = c.name == L"10000bullets" && c.renderer == L"pcsx2" && c.scale == 8 && c.volume == 0 && c.runAhead == 2 &&
-                  c.eeSpeed == 400 && c.language == L"auto" && c.presentMode == L"auto" && c.look == L"sharp_edges" &&
+                  c.eeSpeed == 400 && c.language == L"auto" && c.videoRate == L"pal" && c.presentMode == L"auto" && c.look == L"sharp_edges" &&
                   c.sharp2d == L"sharp" && c.deinterlace == L"auto" && c.skillPoints == 0 && c.musicTrack == 19 &&
                   c.playSeconds == 0 && c.lastPlayed == 0;
         Config c2;
@@ -387,6 +392,8 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         full.language = L"fr";
         full.presentMode = L"fifo";
         full.eeSpeed = 200;
+        full.videoRate = L"ntsc";
+        full.unlockFps = true;
         // full: fastLoad=true (padrão), pcMode=true, xboxButtons=true, skillPoints=5000 (padrões)
         LaunchPlan p1 = buildLaunchPlan(paths, full, iso, false);
         const std::wstring qGameDir = quoteArg(paths.gameDir);
@@ -401,6 +408,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && contains(p1.args, L"--memcard " + qMemcard);
         ok = ok && contains(p1.args, L"--fullscreen") && !contains(p1.args, L"--window");
         ok = ok && contains(p1.args, L"--widescreen") && contains(p1.args, L"--run-ahead 2") && contains(p1.args, L"--language fr");
+        ok = ok && contains(p1.args, L"--ntsc");
         bool f = false;
         ok = ok && envValue(p1, L"PS2_WINDOW_TITLE", f) == L"10.000 Bullets" && f;
         ok = ok && envValue(p1, L"PS2_CD_FAST", f) == L"1" && f;
@@ -411,6 +419,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && envValue(p1, L"PS2_TEX_DUMP", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_PRESENT_MODE", f) == L"fifo" && f;
         ok = ok && envValue(p1, L"PS2_EE_SPEED", f) == L"200" && f;
+        ok = ok && envValue(p1, L"PS2_NO_LIMIT", f) == L"1" && f;
 
         // Caminhos reais temporários com saves\mempatch_pc.txt e saves\texpack prontos.
         Paths tmpPaths = resolvePaths(joinPath(tmpRoot, L"BulletsRecomp.exe"), L"", launchCfg);
@@ -427,7 +436,8 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         minimal.skillPoints = 0;
         LaunchPlan p2 = buildLaunchPlan(tmpPaths, minimal, iso, false);
         bool ok2 = p2.ok && contains(p2.args, L"--window") && !contains(p2.args, L"--fullscreen") && !contains(p2.args, L"--widescreen") &&
-                   !contains(p2.args, L"--run-ahead") && !contains(p2.args, L"--language");
+                   !contains(p2.args, L"--run-ahead") && !contains(p2.args, L"--language") && !contains(p2.args, L"--ntsc");
+        ok2 = ok2 && envValue(p2, L"PS2_NO_LIMIT", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_CD_FAST", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_TITLE_CLEAN", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_MEMPATCH", f) == L"" && f;

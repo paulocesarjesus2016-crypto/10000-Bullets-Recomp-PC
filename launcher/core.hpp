@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.2.1";
+constexpr const wchar_t* kLauncherVersion = L"0.2.2";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -42,6 +42,8 @@ struct Config {
     int runAhead = 0;                    // 0..2                     -> --run-ahead (0 = omite)
     int eeSpeed = 100;                   // 100..400 (%)             -> PS2_EE_SPEED (100 = omite)
     std::wstring language = L"auto";     // auto|en|fr|de|it|es      -> --language (auto = omite)
+    std::wstring videoRate = L"pal";     // pal|ntsc                 -> --ntsc (NTSC 60 Hz nativo, jogo ~20% mais r�pido); pal = rel�gio PAL 50 Hz
+    bool unlockFps = false;              // FPS sem limite (60 Hz+)   -> PS2_NO_LIMIT=1 (sem espera pelo rel�gio/tela)
 
     // [launch] otimizações e modo PC
     bool fastLoad = true;                // PS2_CD_FAST=1 (carregamento acelerado)

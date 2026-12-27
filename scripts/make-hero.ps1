@@ -1,8 +1,8 @@
-# Gera a arte do painel "herói" do launcher (launcher\art\hero.png, 1080x1268 = 2x de 540x634)
+# Gera a arte do cartão-pôster do launcher (launcher\art\hero.png, 768x1016 = 2x de 384x508)
 # a partir da arte fornecida pelo autor em launcher\art\hero_source.jpg:
-#   - a arte original inteira (293x633, 1:1 lógico) CENTRALIZADA horizontalmente no quadro;
+#   - a arte original inteira (293x633) ajustada à altura do cartão e CENTRALIZADA horizontalmente;
 #   - margens laterais escuras e lisas (sem espelho/cópia desfocada da arte e sem texto);
-#   - base com gradiente escuro para o bloco de status/ISO/botões sobreposto pelo launcher.
+#   - base com leve gradiente escuro para o selo "PC RECOMPILATION vX" desenhado pelo launcher.
 # Uso: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-hero.ps1
 param(
     [string]$Source = '',
@@ -17,9 +17,9 @@ if (-not (Test-Path -LiteralPath $Source)) { throw "Arte de origem nao encontrad
 $outDir = Split-Path -Parent $Out
 if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
 
-$W = 1080; $H = 1268            # 2x do painel lógico 540x634
-$PosterW = 586; $PosterH = 1268 # 293x633 em 1:1 lógico
-$PosterX = 247                  # (1080 - 586) / 2 = 247 (centralizado: 247 px de cada lado)
+$W = 768; $H = 1016             # 2x do cartão-pôster lógico 384x508
+$PosterW = 470; $PosterH = 1016 # 293x633 ajustado à altura (470x1016)
+$PosterX = 149                  # (768 - 470) / 2 = 149 (centralizado: 149 px de cada lado)
 
 function New-Canvas([int]$w, [int]$h) {
     $b = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -80,14 +80,12 @@ try {
     $g.FillRectangle($sep, ($PosterX + $PosterW), 0, 3, $H)
     $sep.Dispose()
 
-    # 3) Base escura em degradê (sobre toda a largura): começa suave para preservar o rosto da arte
-    #    e escurece de vez a partir de y≈532 lógico, onde fica o bloco de status/ISO/botões.
-    Fill-VGrad $g 0 900 $W ($H - 900) @(
+    # 3) Base com leve gradiente escuro (sobre toda a largura) para o selo do launcher no canto
+    #    inferior do cartão; preserva a arte (rosto e segunda figura) quase até o fim.
+    Fill-VGrad $g 0 860 $W ($H - 860) @(
         @(0.000, (C 0 5 7 11)),
-        @(0.380, (C 75 5 7 11)),
-        @(0.451, (C 222 5 7 11)),
-        @(0.516, (C 244 5 7 11)),
-        @(1.000, (C 254 5 7 11))
+        @(0.550, (C 40 5 7 11)),
+        @(1.000, (C 170 5 7 11))
     )
     $g.Flush()
 
