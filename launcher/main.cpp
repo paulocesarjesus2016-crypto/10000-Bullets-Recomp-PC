@@ -1680,10 +1680,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Taxa de vídeo NTSC 60 Hz nativo e FPS sem limite (60 Hz+)",
-        L"• Build universal sem AVX2 (funciona em qualquer processador)",
-        L"• Launcher redesenhado (1240x700) e cartões reorganizados",
-        L"• Música “Junk! Junk! Junk!” sem chiado e updater do GitHub",
+        L"• Tela “Current Video Mode” removida: Select Language vai direto ao jogo",
+        L"• Botões Xbox também nos diálogos, SAVE/LOAD e BATTLE PREPARATION",
+        L"• Pack Xbox sincronizado por conteúdo (atualiza e remove PNGs antigos)",
+        L"• Launcher 0.2.3 · patch de código .pnach aplicado no preparo do port",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

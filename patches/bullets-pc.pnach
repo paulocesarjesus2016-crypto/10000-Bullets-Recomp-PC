@@ -1,0 +1,26 @@
+// BulletsRecomp - 10.000 Bullets (PAL, SLES-53481)
+// Remove a tela "Current Video Mode" do fluxo real (videoselect, funcao
+// 0x3693D0): na tela "Select Language" (sub-estado 0), o idioma escolhido ja
+// foi aplicado por 0x2E8A00 antes do teste do botao X. No original o X faz
+// "b 0x36966C" + "sw s0,0x18(s2)" (grava sub-estado 1 = layout Current Video
+// Mode e remonta os widgets em 0x368AD8). O patch troca esse branch por um
+// jump para uma cave (padding de zeros em 0x675C5C, sem referencias no ELF) e
+// troca o delay slot por "addu s4,zero,zero": s4 e o valor de retorno de
+// 0x3693D0 (0 = concluido), exatamente como o caminho "Start Game" (sel==0) em
+// 0x369598. Com retorno 0, 0x369AC0 zera [obj+0x10] e o fluxo 0x368450 vai ao
+// estado 2: encerra os sistemas da tela, registra o fluxo 7 (jogo) via
+// 0x26CDB0(0x7FAE60, 7) e sai do videoselect. A cave apenas restaura a cauda
+// normal de desenho (a0 = s3; 0x3697AC).
+//   original: 0x369578 b 0x36966C         (1000003C)
+//             0x36957C sw s0,0x18(s2)      (AE500018)
+//   patch:    0x369578 j 0x675C5C         (0819D717)
+//             0x36957C addu s4,zero,zero   (0000A021)
+//   cave 0x675C5C:
+//     0x675C5C addu a0,s3,zero            (02602021)
+//     0x675C60 j 0x3697AC                 (080DA5EB)
+//     0x675C64 nop                        (00000000)
+patch=1,EE,00369578,word,0819D717
+patch=1,EE,0036957C,word,0000A021
+patch=1,EE,00675C5C,word,02602021
+patch=1,EE,00675C60,word,080DA5EB
+patch=1,EE,00675C64,word,00000000

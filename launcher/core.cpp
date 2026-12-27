@@ -645,8 +645,24 @@ bool generatePcMempatch(const std::wstring& elfPath, const std::wstring& outPath
     return true;
 }
 
+static bool sameFileContents(const std::wstring& a, const std::wstring& b) {
+    std::ifstream fa(fs::path(a), std::ios::binary), fb(fs::path(b), std::ios::binary);
+    if (!fa || !fb) return false;
+    char ba[4096], bb[4096];
+    for (;;) {
+        fa.read(ba, sizeof(ba));
+        fb.read(bb, sizeof(bb));
+        const std::streamsize na = fa.gcount(), nb = fb.gcount();
+        if (na != nb) return false;
+        if (na > 0 && std::memcmp(ba, bb, static_cast<size_t>(na)) != 0) return false;
+        if (na == 0) break;
+    }
+    return !fa.bad() && !fb.bad();
+}
+
 // Copia o pack de botões Xbox (PNGs próprios, desenhados por scripts\make-xbox-pack.ps1)
 // de pack\xbox para saves\texpack. Nada do jogo é redistribuído.
+// Compara o conteúdo (não só o tamanho) e remove PNGs antigos que não existem mais em pack\xbox.
 bool syncXboxPack(const Paths& paths, std::wstring* error) {
     if (!dirExists(paths.packSourceDir)) {
         if (error) *error = L"Pack de botões Xbox ausente em: " + paths.packSourceDir;
@@ -654,20 +670,32 @@ bool syncXboxPack(const Paths& paths, std::wstring* error) {
     }
     ensureDir(paths.texpackDir);
     std::error_code ec;
-    int copied = 0;
+    int copied = 0, removed = 0;
+    std::set<std::wstring> keep;
     for (const auto& entry : fs::directory_iterator(fs::path(paths.packSourceDir), ec)) {
         if (ec) break;
         if (!entry.is_regular_file()) continue;
         const std::wstring name = entry.path().filename().wstring();
         if (toLower(name.size() >= 4 ? name.substr(name.size() - 4) : name) != L".png") continue;
+        keep.insert(toLower(name));
         const std::wstring src = joinPath(paths.packSourceDir, name);
         const std::wstring dst = joinPath(paths.texpackDir, name);
-        // mantém o pack sincronizado com a versão do launcher
-        if (!fileExists(dst) || fs::file_size(fs::path(src), ec) != fs::file_size(fs::path(dst), ec)) {
+        // mantém o pack sincronizado com a versão do launcher (conteúdo idêntico)
+        if (!fileExists(dst) || !sameFileContents(src, dst)) {
             if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) ++copied;
         }
     }
-    if (copied == 0 && !dirExists(paths.texpackDir)) {
+    std::error_code ec2;
+    for (const auto& entry : fs::directory_iterator(fs::path(paths.texpackDir), ec2)) {
+        if (ec2) break;
+        if (!entry.is_regular_file()) continue;
+        const std::wstring name = entry.path().filename().wstring();
+        const std::wstring low = toLower(name);
+        if (low.size() < 4 || low.substr(low.size() - 4) != L".png") continue;
+        if (keep.find(low) == keep.end() && DeleteFileW(entry.path().c_str())) ++removed;
+    }
+    (void)copied; (void)removed;
+    if (!dirExists(paths.texpackDir)) {
         if (error) *error = L"Não foi possível preparar saves\\texpack.";
         return false;
     }

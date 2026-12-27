@@ -59,6 +59,16 @@ $runPortBash = ($root -replace '\\', '/') + '/scripts/run-port.sh'
 $portArgs = @('scripts/port.sh', $Name, $isoBash, '--native-only', '--frames', "$Frames", '--rounds', "$Rounds")
 if ($NoExplore) { $portArgs += '--no-explore' }
 if ($Widescreen) { $portArgs += '--widescreen' }
+# Patches de codigo do jogo (formato PCSX2 .pnach em patches\): o port.sh aplica no ELF antes de traduzir.
+$pnachDir = Join-Path $PSScriptRoot '..\patches'
+if (Test-Path -LiteralPath $pnachDir) {
+    foreach ($p in (Get-ChildItem -LiteralPath $pnachDir -Filter '*.pnach' | Sort-Object Name)) {
+        $pWin = $p.FullName
+        $pBash = '/' + $pWin.Substring(0, 1).ToLower() + $pWin.Substring(2).Replace('\', '/')
+        $portArgs += @('--pnach', $pBash)
+        Write-Host "[build-game] patch de codigo: $($p.Name)"
+    }
+}
 
 Write-Host "[build-game] port.sh $Name <- $isoWin"
 Write-Host "[build-game] log: $logWin"

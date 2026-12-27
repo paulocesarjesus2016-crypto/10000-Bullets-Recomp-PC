@@ -111,6 +111,18 @@ static std::string readBytes(const std::wstring& path, size_t maxBytes = (size_t
     return s;
 }
 
+static std::vector<std::wstring> listPng(const std::wstring& dir) {
+    std::vector<std::wstring> out;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(fs::path(dir), ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file()) continue;
+        const std::wstring n = toLower(entry.path().filename().wstring());
+        if (n.size() >= 4 && n.substr(n.size() - 4) == L".png") out.push_back(entry.path().filename().wstring());
+    }
+    return out;
+}
+
 static std::wstring normalizeTextForCompare(const std::wstring& in) {
     std::wstring s = in;
     if (!s.empty() && s[0] == 0xFEFF) s.erase(0, 1);
@@ -623,10 +635,32 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                 if (!a.empty() && a == b) ++same;
                 if (b.size() > 8 && b[0] == '\x89' && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') ++pngOk;
             }
-            const bool ok = okSync && srcs.size() >= 2 && copied == srcs.size() && same == srcs.size() && pngOk == srcs.size();
+            // Re-sincronização: conteúdo alterado (mesmo tamanho) deve ser restaurado e PNG antigo removido.
+            bool resyncOk = false;
+            if (okSync && !srcs.empty()) {
+                const std::wstring firstSrc = joinPath(real.packSourceDir, srcs[0]);
+                const std::wstring firstDst = joinPath(tp.texpackDir, srcs[0]);
+                const std::string orig = readBytes(firstSrc);
+                std::string altered = orig;
+                if (altered.size() > 8) altered[altered.size() / 2] = static_cast<char>(altered[altered.size() / 2] ^ 0xFF);
+                {
+                    std::ofstream f(fs::path(firstDst), std::ios::binary | std::ios::trunc);
+                    if (!altered.empty()) f.write(altered.data(), (std::streamsize)altered.size());
+                }
+                {
+                    std::ofstream f(fs::path(joinPath(tp.texpackDir, L"obsoleto-antigo.png")), std::ios::binary | std::ios::trunc);
+                    f.write("PNG-antigo", 10);
+                }
+                const size_t beforeCount = listPng(tp.texpackDir).size();
+                std::wstring err2;
+                const bool ok2 = syncXboxPack(tp, &err2);
+                resyncOk = ok2 && beforeCount == srcs.size() + 1 && readBytes(firstDst) == orig &&
+                           listPng(tp.texpackDir).size() == srcs.size() && !fileExists(joinPath(tp.texpackDir, L"obsoleto-antigo.png"));
+            }
+            const bool ok = okSync && srcs.size() >= 4 && copied == srcs.size() && same == srcs.size() && pngOk == srcs.size() && resyncOk;
             r.check(ok, L"pack-xbox",
-                    std::to_wstring(srcs.size()) + L" PNGs próprios sincronizados de pack\\xbox para saves\\texpack (idênticos, assinatura PNG ok)",
-                    okSync ? (L"origem=" + std::to_wstring(srcs.size()) + L" copiados=" + std::to_wstring(copied) + L" iguais=" + std::to_wstring(same) + L" png=" + std::to_wstring(pngOk))
+                    std::to_wstring(srcs.size()) + L" PNGs próprios sincronizados de pack\\xbox para saves\\texpack (idênticos, assinatura PNG ok; re-sincroniza alterado e remove obsoleto)",
+                    okSync ? (L"origem=" + std::to_wstring(srcs.size()) + L" copiados=" + std::to_wstring(copied) + L" iguais=" + std::to_wstring(same) + L" png=" + std::to_wstring(pngOk) + L" resync=" + (resyncOk ? L"ok" : L"falhou"))
                            : (L"syncXboxPack falhou: " + err));
         }
     }

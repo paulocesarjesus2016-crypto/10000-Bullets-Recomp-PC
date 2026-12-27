@@ -1,8 +1,10 @@
 # Gera o pack de botoes Xbox do launcher (pack\xbox): arte ORIGINAL desenhada aqui
 # (nada e copiado do jogo) que substitui as barras de prompts PS2 (Select/Confirm/Return/Exit)
-# usando os nomes de substituicao de textura do renderizador.
-#   - fcaf3eade846e5fd-62b24b5e301ef8b-00001693.png (1024x32): menus/mapa
+# e as molduras de janela com o aviso "Cancel" usando os nomes de substituicao de textura do renderizador.
+#   - fcaf3eade846e5fd-62b24b5e301ef8b-00001693.png (1024x32): menu do mapa (d-pad Select / A Confirm / Y Return)
 #   - 3b924883f4a07781-b13d5882407f0703-00001a93.png (1024x64): BATTLE PREPARATION
+#   - d00740ffb787cabb-9793d609d3a94aca-00001e53.png (512x128): janela de dialogo com "Y Cancel" (triangulo na PS2)
+#   - f2f58ac52812ef61-c4cbd3889b4a09ee-00001e53.png (512x128): janela de dialogo com "A Cancel" (xis na PS2)
 # As texturas originais da PS2 ficam de cabeca para baixo no formato do dump/renderizador,
 # entao o desenho e feito "em pe" e gravado invertido na vertical (igual ao dump).
 # Uso: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-xbox-pack.ps1 [-OutDir <dir>] [-Preview <png>]
@@ -242,4 +244,82 @@ if ($Preview) {
     $pg.Dispose(); $pv2 = Join-Path (Split-Path -Parent $Preview) ((Split-Path -Leaf $Preview) -replace '\.png$', '_32.png'); $pv.Save($pv2, [System.Drawing.Imaging.ImageFormat]::Png); $pv.Dispose()
 }
 Save-Flipped 'fcaf3eade846e5fd-62b24b5e301ef8b-00001693.png'
+$script:g.Dispose(); $script:bmp.Dispose()
+
+# =====================================================================================
+# Texturas 3 e 4 (512x128): molduras de janela dos dialogos com o aviso "Cancel"
+# (a mesma textura traz a moldura, a barra de selecao azul e o aviso Cancel no rodape)
+# =====================================================================================
+function Draw-GoldBand([single]$y, [single]$h) {
+    $rect = New-Object System.Drawing.RectangleF(0, $y, 496, $h)
+    $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, (Color 255 140 100 32), (Color 255 122 86 24), [single]0)
+    $blend = New-Object System.Drawing.Drawing2D.ColorBlend(5)
+    $blend.Colors = @((Color 255 96 66 18), (Color 255 214 180 100), (Color 255 246 214 150), (Color 255 220 186 108), (Color 255 140 102 34))
+    $blend.Positions = @([single]0.0, [single]0.16, [single]0.5, [single]0.84, [single]1.0)
+    $br.InterpolationColors = $blend
+    $script:g.FillRectangle($br, $rect); $br.Dispose()
+    $hi = New-Object System.Drawing.Pen((Color 235 252 232 176), [single]1.0)
+    $script:g.DrawLine($hi, [single]0, [single]($y + 0.5), [single]496, [single]($y + 0.5)); $hi.Dispose()
+    $lo = New-Object System.Drawing.Pen((Color 255 104 42 14), [single]1.0)
+    $script:g.DrawLine($lo, [single]0, [single]($y + $h - 0.5), [single]496, [single]($y + $h - 0.5)); $lo.Dispose()
+}
+
+function Draw-SelectionBar([single]$x, [single]$y, [single]$w, [single]$h) {
+    $rect = New-Object System.Drawing.RectangleF($x, $y, $w, $h)
+    $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, (Color 0 56 140 248), (Color 0 56 140 248), [single]0)
+    $blend = New-Object System.Drawing.Drawing2D.ColorBlend(9)
+    $blend.Colors = @((Color 0 56 140 248), (Color 70 56 140 248), (Color 150 56 140 248), (Color 226 56 140 248), (Color 250 96 168 252), (Color 226 56 140 248), (Color 150 56 140 248), (Color 70 56 140 248), (Color 0 56 140 248))
+    $blend.Positions = @([single]0.0, [single]0.09, [single]0.2, [single]0.34, [single]0.5, [single]0.66, [single]0.8, [single]0.91, [single]1.0)
+    $br.InterpolationColors = $blend
+    $script:g.FillRectangle($br, $rect); $br.Dispose()
+    $top = New-Object System.Drawing.RectangleF($x, $y, $w, 3)
+    $tb = New-Object System.Drawing.Drawing2D.LinearGradientBrush($top, (Color 0 255 255 255), (Color 0 255 255 255), [single]0)
+    $tbl = New-Object System.Drawing.Drawing2D.ColorBlend(5)
+    $tbl.Colors = @((Color 0 255 255 255), (Color 40 255 255 255), (Color 96 255 255 255), (Color 40 255 255 255), (Color 0 255 255 255))
+    $tbl.Positions = @([single]0.0, [single]0.2, [single]0.5, [single]0.8, [single]1.0)
+    $tb.InterpolationColors = $tbl
+    $script:g.FillRectangle($tb, $top); $tb.Dispose()
+}
+
+function Draw-WindowAtlas([string]$letter, [System.Drawing.Color]$buttonColor) {
+    New-Canvas 512 128
+    # fundo azul-escuro translucido da janela (mesma area da textura original)
+    $inner = New-Object System.Drawing.RectangleF(4, 8, 487, 80)
+    $ib = New-Object System.Drawing.Drawing2D.LinearGradientBrush($inner, (Color 192 20 32 58), (Color 192 8 15 32), [single]90)
+    $script:g.FillRectangle($ib, $inner); $ib.Dispose()
+    # faixas douradas duplas (topo em y=0..7, base em y=88..95)
+    Draw-GoldBand 0 4
+    Draw-GoldBand 5 3
+    Draw-GoldBand 88 3
+    Draw-GoldBand 92 4
+    # laterais da moldura
+    $lrect = New-Object System.Drawing.RectangleF(0, 8, 5, 80)
+    $lb = New-Object System.Drawing.Drawing2D.LinearGradientBrush($lrect, (Color 254 58 64 76), (Color 254 12 20 34), [single]0)
+    $script:g.FillRectangle($lb, $lrect); $lb.Dispose()
+    $rb = New-Object System.Drawing.SolidBrush((Color 254 6 9 16)); $script:g.FillRectangle($rb, [single]491, [single]8, [single]4, [single]80); $rb.Dispose()
+    $blk = New-Object System.Drawing.SolidBrush((Color 254 0 0 0)); $script:g.FillRectangle($blk, [single]495, [single]0, [single]1, [single]96); $blk.Dispose()
+    # barra de selecao azul (x=12..211, y=100..123)
+    Draw-SelectionBar 12 100 200 24
+    # aviso "Cancel" com o botao Xbox correspondente (Y = triangulo; A = xis)
+    Draw-XboxButton 239.5 112 $letter $buttonColor 10.4
+    Draw-Label 'Cancel' 258 104.4 52 15
+}
+
+# Textura 3 (512x128): janela com Cancel do triangulo (PS2) -> botao Y
+Draw-WindowAtlas 'Y' $yellowY
+if ($Preview) {
+    $pv = New-Object System.Drawing.Bitmap(($script:W * 2), ($script:H * 2 + 16))
+    $pg = [System.Drawing.Graphics]::FromImage($pv)
+    $pg.Clear([System.Drawing.Color]::FromArgb(255, 16, 26, 44))
+    $pg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+    $pg.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+    $pg.DrawImage($script:bmp, (New-Object System.Drawing.Rectangle(0, 8, ($script:W * 2), ($script:H * 2))), 0, 0, $script:W, $script:H, [System.Drawing.GraphicsUnit]::Pixel)
+    $pg.Dispose(); $pv3 = Join-Path (Split-Path -Parent $Preview) ((Split-Path -Leaf $Preview) -replace '\.png$', '_winY.png'); $pv.Save($pv3, [System.Drawing.Imaging.ImageFormat]::Png); $pv.Dispose()
+}
+Save-Flipped 'd00740ffb787cabb-9793d609d3a94aca-00001e53.png'
+$script:g.Dispose(); $script:bmp.Dispose()
+
+# Textura 4 (512x128): janela com Cancel do xis (PS2) -> botao A
+Draw-WindowAtlas 'A' $greenA
+Save-Flipped 'f2f58ac52812ef61-c4cbd3889b4a09ee-00001e53.png'
 $script:g.Dispose(); $script:bmp.Dispose()

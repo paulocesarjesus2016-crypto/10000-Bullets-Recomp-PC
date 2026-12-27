@@ -1,4 +1,4 @@
-﻿// Recursos do BulletsRecomp.exe (icone, manifesto, versao e arte do launcher).
+// Recursos do BulletsRecomp.exe (icone, manifesto, versao e arte do launcher).
 101 ICON "app.ico"
 
 // Arte do painel heroi (gerada por scripts\make-hero.ps1 a partir de launcher\art\hero_source.jpg).
@@ -21,11 +21,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "BulletsRecomp"
             VALUE "FileDescription", "10.000 Bullets - BulletsRecomp Launcher"
-            VALUE "FileVersion", "0.2.2.0"
+            VALUE "FileVersion", "0.2.3.0"
             VALUE "InternalName", "BulletsRecomp"
             VALUE "OriginalFilename", "BulletsRecomp.exe"
             VALUE "ProductName", "BulletsRecomp"
-            VALUE "ProductVersion", "0.2.2"
+            VALUE "ProductVersion", "0.2.3"
         END
     END
     BLOCK "VarFileInfo"
