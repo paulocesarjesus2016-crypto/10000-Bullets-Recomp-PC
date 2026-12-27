@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.2.3";
+constexpr const wchar_t* kLauncherVersion = L"0.2.4";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -51,6 +51,11 @@ struct Config {
     bool xboxButtons = true;             // pack de botões Xbox (PS2_TEX_PACK=saves\texpack)
     // [mods]
     int skillPoints = 5000;              // 0 = sem mod; 1..999999 = pontos de habilidade extras por execucao
+    bool modAmmo50 = false;              // PS2_AMMO50=1        : pistolas do Crow com pente 50 (em vez de 14)
+    bool modFastReload = false;          // PS2_FAST_RELOAD=1   : recarga das armas mais rapida
+    bool modSlowGageDrain = false;       // PS2_SLOW_GAGE_DRAIN=1: Gun Gage/stamina demora 4x mais para acabar
+    bool modFastGageFill = false;        // PS2_FAST_GAGE_FILL=1 : Gun Gage enche 5x mais rapido em qualquer dificuldade
+    bool modLowDamage = false;           // PS2_LOW_DAMAGE=1    : dano no HP reduzido a 10% para todos os personagens
     // [launcher]
     bool music = true;                   // música no launcher (extraída da ISO do usuário)
     int musicTrack = kDefaultMusicTrack; // 0..19 (padrão 2 = "Junk! Junk! Junk!")

@@ -364,6 +364,11 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     getBool(L"launch.xbox_buttons", out.xboxButtons);
     getBool(L"launch.unlock_fps", out.unlockFps);
     getInt(L"mods.skill_points", out.skillPoints);
+    getBool(L"mods.ammo50", out.modAmmo50);
+    getBool(L"mods.fast_reload", out.modFastReload);
+    getBool(L"mods.slow_gage_drain", out.modSlowGageDrain);
+    getBool(L"mods.fast_gage_fill", out.modFastGageFill);
+    getBool(L"mods.low_damage", out.modLowDamage);
     getBool(L"launcher.music", out.music);
     getInt(L"launcher.music_track", out.musicTrack);
     getBool(L"launcher.auto_update", out.autoUpdate);
@@ -416,6 +421,11 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += std::wstring(L"unlock_fps=") + (cfg.unlockFps ? L"on" : L"off") + L"\r\n";
     t += L"[mods]\r\n";
     t += L"skill_points=" + std::to_wstring(cfg.skillPoints) + L"\r\n";
+    t += std::wstring(L"ammo50=") + (cfg.modAmmo50 ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"fast_reload=") + (cfg.modFastReload ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"slow_gage_drain=") + (cfg.modSlowGageDrain ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"fast_gage_fill=") + (cfg.modFastGageFill ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"low_damage=") + (cfg.modLowDamage ? L"on" : L"off") + L"\r\n";
     t += L"[launcher]\r\n";
     t += std::wstring(L"music=") + (cfg.music ? L"on" : L"off") + L"\r\n";
     t += L"music_track=" + std::to_wstring(cfg.musicTrack) + L"\r\n";
@@ -1511,6 +1521,10 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
     if (!cfg.language.empty() && cfg.language != L"auto") { add(L"--language"); add(cfg.language); }
     // 60 Hz nativo: forca o relogio de campos em 59,94 Hz (o disco e PAL/50 Hz; o jogo roda ~20% mais rapido).
     if (cfg.videoRate == L"ntsc") add(L"--ntsc");
+    // Patches de dados/codigo gerados pelo build (pnach.py apply -> patches.txt): sem isto o runner abria o ELF
+    // original sem os patches de dados (ex.: textos das mensagens de memory card).
+    const std::wstring patchesTxt = joinPath(paths.gameDir, L"patches.txt");
+    if (fileExists(patchesTxt)) { add(L"--patches"); add(quoteArg(patchesTxt)); }
 
     plan.exe = paths.runnerExe;
     plan.args = a;
@@ -1532,6 +1546,12 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
         plan.env.emplace_back(L"PS2_SKILL_POINTS", std::to_wstring(cfg.skillPoints));
     else
         plan.env.emplace_back(L"PS2_SKILL_POINTS", L"");
+    // Mods de jogo (cartao MODS do launcher): cada um vira uma variavel de ambiente lida pelo runtime.
+    plan.env.emplace_back(L"PS2_AMMO50", cfg.modAmmo50 ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_FAST_RELOAD", cfg.modFastReload ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_SLOW_GAGE_DRAIN", cfg.modSlowGageDrain ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_FAST_GAGE_FILL", cfg.modFastGageFill ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_LOW_DAMAGE", cfg.modLowDamage ? L"1" : L"");
     if (cfg.presentMode == L"fifo" || cfg.presentMode == L"mailbox" || cfg.presentMode == L"immediate")
         plan.env.emplace_back(L"PS2_PRESENT_MODE", cfg.presentMode);
     int ee = std::clamp(cfg.eeSpeed, 100, 400);

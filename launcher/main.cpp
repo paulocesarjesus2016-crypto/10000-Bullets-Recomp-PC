@@ -91,11 +91,20 @@ constexpr float kUpdatesX = kRightX + kExtrasW + 10.0f, kUpdatesW = kRightR - kU
 constexpr float kPlayX = kRightX, kPlayY = 636.0f, kPlayW = kRightW, kPlayH = 54.0f; // 636..690
 constexpr float kGearX = kW - 176.0f, kGearW = 44.0f;
 
+// Cartao EXTRAS & PROGRESSO / MODS: grade 3+2 de chips compactos (5 mods de jogo)
+constexpr float kModX0 = kExtrasX + 14.0f;                    // 430
+constexpr float kModInnerW = kExtrasW - 28.0f;                // 362
+constexpr float kModGap = 6.0f;
+constexpr float kModW = (kModInnerW - 2.0f * kModGap) / 3.0f; // ~116,67
+constexpr float kModRow1Y = 506.0f, kModRow2Y = 532.0f, kModH = 22.0f;
+constexpr float kExtrasBtnY = 588.0f;
+
 enum Act : int {
     ACT_NONE = 0,
     ACT_CLOSE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_GEAR,
     ACT_BROWSE_ISO, ACT_DETECT_ISO,
     ACT_TOGGLE_FAST, ACT_TOGGLE_PC, ACT_TOGGLE_XBOX, ACT_TOGGLE_UNLOCK,
+    ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE, ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE,
     ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL,
     ACT_TOGGLE_MUSIC, ACT_TRACK_PREV, ACT_TRACK_NEXT,
     ACT_TOGGLE_AUTO_UPDATE, ACT_CHECK_UPDATE, ACT_OPEN_REPO,
@@ -450,6 +459,7 @@ private:
     void closeCombo();
     void updatePopupLayout(gd::Graphics& g);
     gd::RectF comboRect(int id) const;
+    gd::RectF modChipRect(int idx) const;
     void getComboOptions(int id, std::vector<Opt>& out, int& selected) const;
     std::wstring comboCurrentLabel(int id) const;
     void applyComboValue(int id, const std::wstring& value);
@@ -476,6 +486,8 @@ private:
     void drawSwitch(gd::Graphics& g, float x, float y, bool on, bool enabled = true);
     void drawToggleTile(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& title,
                         const std::wstring& sub, bool on, int act);
+    void drawModChip(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& label,
+                     bool on, int act);
     void drawCombo(gd::Graphics& g, Painter& p, int id, float x, float y, float w, float h);
     void drawSteelButton(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& label,
                          int act, bool enabled);
@@ -794,6 +806,12 @@ gd::RectF App::comboRect(int id) const {
     }
 }
 
+gd::RectF App::modChipRect(int idx) const {
+    if (idx < 3) return gd::RectF(kModX0 + (float)idx * (kModW + kModGap), kModRow1Y, kModW, kModH);
+    const float off = 0.5f * (kModW + kModGap); // centraliza a dupla da 2a linha
+    return gd::RectF(kModX0 + off + (float)(idx - 3) * (kModW + kModGap), kModRow2Y, kModW, kModH);
+}
+
 std::wstring App::updateButtonLabel() const {
     if (updateChecking_) return L"VERIFICANDO…";
     if (updateAvailable_) {
@@ -849,7 +867,9 @@ unsigned App::gameStatusColor() const {
 }
 
 std::wstring App::modManagerLabel() const {
-    const int active = (cfg_.pcMode ? 1 : 0) + (cfg_.xboxButtons ? 1 : 0) + (cfg_.skillPoints > 0 ? 1 : 0);
+    const int active = (cfg_.pcMode ? 1 : 0) + (cfg_.xboxButtons ? 1 : 0) + (cfg_.skillPoints > 0 ? 1 : 0) +
+                       (cfg_.modAmmo50 ? 1 : 0) + (cfg_.modFastReload ? 1 : 0) + (cfg_.modSlowGageDrain ? 1 : 0) +
+                       (cfg_.modFastGageFill ? 1 : 0) + (cfg_.modLowDamage ? 1 : 0);
     return L"Mod Manager: " + std::to_wstring(active) + (active == 1 ? L" ativo" : L" ativos");
 }
 
@@ -897,13 +917,19 @@ void App::buildHots(gd::Graphics& g) {
     for (int i = 0; i < 3; ++i)
         add(rowTogActs[i], kOptL + (float)i * (kOptTogW + kOptTileGap), kOptRowTogY, kOptTogW, kOptRowTogH);
 
-    // EXTRAS & PROGRESSO
-    if (cfg_.music && musicCount_.load() > 1) {
-        add(ACT_TRACK_PREV, 720, 508, 22, 26);
-        add(ACT_TRACK_NEXT, 770, 508, 22, 26);
+    // EXTRAS & PROGRESSO: 5 mods de jogo + musica + atalhos
+    static const int modActs[5] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE};
+    for (int i = 0; i < 5; ++i) {
+        const gd::RectF r = modChipRect(i);
+        add(modActs[i], r.X, r.Y, r.Width, r.Height);
     }
-    add(ACT_MOD_MANAGER, kExtrasX + 14.0f, 552, 176, 30);
-    add(ACT_ACHIEVEMENTS, kExtrasX + 198.0f, 552, 176, 30);
+    if (cfg_.music && musicCount_.load() > 1) {
+        add(ACT_TRACK_PREV, 720, 556, 22, 26);
+        add(ACT_TRACK_NEXT, 770, 556, 22, 26);
+    }
+    add(ACT_MOD_MANAGER, kExtrasX + 14.0f, kExtrasBtnY, 176, 30);
+    add(ACT_ACHIEVEMENTS, kExtrasX + 198.0f, kExtrasBtnY, 176, 30);
 
     // GITHUB UPDATES & COMUNIDADE
     const UpdateRow ur = updateRowLayout(g);
@@ -1428,6 +1454,30 @@ void App::drawToggleTile(gd::Graphics& g, Painter& p, float x, float y, float w,
     drawSwitch(g, x + w - 10.0f - 34.0f, y + (h - 18.0f) / 2.0f, on);
 }
 
+void App::drawModChip(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& label,
+                      bool on, int act) {
+    const bool hov = hover_ == act && pressed_ != act;
+    const bool prs = pressed_ == act;
+    const gd::Color top = on ? col(prs ? 0x1A212B : hov ? 0x232C38 : 0x1D2530)
+                             : col(prs ? 0x11151B : hov ? 0x181E26 : 0x12171E);
+    const gd::Color bot = on ? col(prs ? 0x12171E : hov ? 0x18202A : 0x141A21)
+                             : col(prs ? 0x0C1015 : hov ? 0x10151B : 0x0D1116);
+    fillChamferGrad(g, x, y, w, h, 5.0f, top, bot);
+    strokeChamfer(g, x, y, w, h, 5.0f,
+                  col(on ? (hov ? 0x7A8CA6 : 0x5C6B80) : (hov ? 0x3F4A59 : 0x28313C)), 1.0f);
+    if (on) fillRound(g, x + 5.0f, y + 4.0f, 2.5f, h - 8.0f, 1.25f, col(kRedHi));
+    const float lx = x + w - 12.0f, ly = y + h / 2.0f;
+    if (on) {
+        gd::SolidBrush b(col(kRedHi));
+        g.FillEllipse(&b, lx - 3.0f, ly - 3.0f, 6.0f, 6.0f);
+    } else {
+        gd::Pen pen(col(0x46525F), 1.2f);
+        g.DrawEllipse(&pen, lx - 3.0f, ly - 3.0f, 6.0f, 6.0f);
+    }
+    const float tx = x + 12.0f, maxW = w - 12.0f - 19.0f - 4.0f;
+    p.textMid(tx, ly, *fFieldLabel_, col(on ? kText : 0xAEB8C4), p.fit(*fFieldLabel_, label, maxW));
+}
+
 void App::drawCombo(gd::Graphics& g, Painter& p, int id, float x, float y, float w, float h) {
     const int act = ACT_COMBO_BASE + id;
     const bool open = openCombo_ == id;
@@ -1591,36 +1641,46 @@ void App::drawCardExtras(gd::Graphics& g, Painter& p) {
         p.text(tx, 481.5f, *fSmall_, col(kMuted), p.fit(*fSmall_, sub, innerR - tx));
     }
 
+    // Mods de jogo (5 chips): valem ao iniciar o jogo (viram PS2_* no plano de execucao)
+    p.text(innerL + 1.0f, 503.0f, *fFieldLabel_, col(0x8B97A7), L"MODS DE JOGO (APLICADOS AO INICIAR)");
+    static const wchar_t* const modLabels[5] = {L"MUNIÇÃO 50", L"RECARGA RÁPIDA", L"STAMINA LONGA",
+                                                L"ENCHA RÁPIDO", L"MENOS DANO"};
+    const bool modStates[5] = {cfg_.modAmmo50, cfg_.modFastReload, cfg_.modSlowGageDrain,
+                               cfg_.modFastGageFill, cfg_.modLowDamage};
+    static const int modActs[5] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE};
+    for (int i = 0; i < 5; ++i) {
+        const gd::RectF r = modChipRect(i);
+        drawModChip(g, p, r.X, r.Y, r.Width, r.Height, modLabels[i], modStates[i], modActs[i]);
+    }
+
     // Música do launcher: faixa atual (padrão "Junk! Junk! Junk!", extraída da ISO do usuário)
     const int total = musicCount_.load();
     const int idx = total > 0 ? std::clamp(cfg_.musicTrack, 0, total - 1) : std::clamp(cfg_.musicTrack, 0, kMusicTrackCount - 1);
     {
-        const std::wstring lab = L"MÚSICA DO LAUNCHER  ·  FAIXA " + std::to_wstring(idx + 1) + L" DE " +
-                                 (total > 0 ? std::to_wstring(total) : std::to_wstring(kMusicTrackCount));
-        p.text(innerL + 1.0f, 501.0f, *fFieldLabel_, col(0x8B97A7), p.fit(*fFieldLabel_, lab, 272.0f));
+        const bool on = cfg_.music;
+        std::wstring lab = L"MÚSICA DO LAUNCHER  ·  FAIXA " + std::to_wstring(idx + 1) + L" DE " +
+                           (total > 0 ? std::to_wstring(total) : std::to_wstring(kMusicTrackCount));
+        if (!on) lab = L"MÚSICA DO LAUNCHER  ·  DESLIGADA";
+        else if (total == 0) lab += (cfg_.iso.empty() || !lastIso_.valid) ? L"  ·  AGUARDANDO ISO" : L"  ·  PREPARANDO";
+        else if (musicPlaying_ != idx) lab += L"  ·  PREPARANDO";
+        p.text(innerL + 1.0f, 564.0f, *fFieldLabel_, col(0x8B97A7), p.fit(*fFieldLabel_, lab, 272.0f));
         std::wstring title = musicTrackTitle(idx);
         if (title.empty()) title = L"Faixa " + std::to_wstring(idx + 1);
-        const bool on = cfg_.music;
-        p.text(innerL, 513.0f, *fTrack_, col(on ? kText : kTextDim), p.fit(*fTrack_, title, 278.0f));
-        std::wstring sub;
-        if (!on) sub = L"Música desligada";
-        else if (total == 0) sub = (cfg_.iso.empty() || !lastIso_.valid) ? L"Aguardando ISO para tocar" : L"Preparando faixa…";
-        else if (musicPlaying_ == idx) sub = L"Tocando no launcher · em loop";
-        else sub = L"Preparando faixa…";
-        p.text(innerL, 528.5f, *fSmall_, col(kMuted), p.fit(*fSmall_, sub, 278.0f));
+        p.text(innerL, 578.0f, *fTrack_, col(on ? kText : kTextDim), p.fit(*fTrack_, title, 278.0f));
 
         const bool canTrack = on && total > 1;
-        drawNavButton(g, 720, 508, 22, 26, -1, canTrack, ACT_TRACK_PREV);
-        drawNavButton(g, 770, 508, 22, 26, +1, canTrack, ACT_TRACK_NEXT);
+        drawNavButton(g, 720, 556, 22, 26, -1, canTrack, ACT_TRACK_PREV);
+        drawNavButton(g, 770, 556, 22, 26, +1, canTrack, ACT_TRACK_NEXT);
         std::wstring num;
         if (total > 0) num = std::to_wstring(idx + 1) + L"/" + std::to_wstring(total);
         else num = on ? L"…" : L"—";
-        p.textCentered(756.0f, 521.0f, *fSmall_, col(canTrack ? kText : kFaint), num);
+        p.textCentered(756.0f, 569.0f, *fSmall_, col(canTrack ? kText : kFaint), num);
     }
 
     // Mod Manager e Conquistas / Troféus
-    drawSteelButton(g, p, kExtrasX + 14.0f, 552.0f, 176.0f, 30.0f, modManagerLabel(), ACT_MOD_MANAGER, true);
-    drawSteelButton(g, p, kExtrasX + 198.0f, 552.0f, 176.0f, 30.0f, L"Conquistas / Troféus: 0/42", ACT_ACHIEVEMENTS, true);
+    drawSteelButton(g, p, kExtrasX + 14.0f, kExtrasBtnY, 176.0f, 30.0f, modManagerLabel(), ACT_MOD_MANAGER, true);
+    drawSteelButton(g, p, kExtrasX + 198.0f, kExtrasBtnY, 176.0f, 30.0f, L"Conquistas / Troféus: 0/42", ACT_ACHIEVEMENTS, true);
 }
 
 void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
@@ -1680,10 +1740,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Tela “Current Video Mode” removida: Select Language vai direto ao jogo",
+        L"• 5 mods de jogo em MODS: munição 50, recarga rápida, Gun Gage e menos dano",
+        L"• “MEMORY CARD” vira “SAVE DATA” e mensagens de save traduzidas para pt-BR",
         L"• Botões Xbox também nos diálogos, SAVE/LOAD e BATTLE PREPARATION",
-        L"• Pack Xbox sincronizado por conteúdo (atualiza e remove PNGs antigos)",
-        L"• Launcher 0.2.3 · patch de código .pnach aplicado no preparo do port",
+        L"• Launcher 0.2.4 · patches .pnach (código e tradução) aplicados no preparo do port",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
@@ -1870,6 +1930,31 @@ void App::activate(int act) {
         case ACT_TOGGLE_XBOX:
             cfg_.xboxButtons = !cfg_.xboxButtons; onConfigChanged();
             logLine(cfg_.xboxButtons ? L"Botões Xbox ligados." : L"Botões Xbox desligados.");
+            break;
+        case ACT_MOD_AMMO50:
+            cfg_.modAmmo50 = !cfg_.modAmmo50; onConfigChanged();
+            logLine(cfg_.modAmmo50 ? L"Mod Munição 50 ligado: pistolas do Crow com pente 50 (vale ao iniciar o jogo)."
+                                   : L"Mod Munição 50 desligado.");
+            break;
+        case ACT_MOD_FAST_RELOAD:
+            cfg_.modFastReload = !cfg_.modFastReload; onConfigChanged();
+            logLine(cfg_.modFastReload ? L"Mod Recarga rápida ligado: recarga bem mais rápida (vale ao iniciar o jogo)."
+                                       : L"Mod Recarga rápida desligado.");
+            break;
+        case ACT_MOD_SLOW_GAGE:
+            cfg_.modSlowGageDrain = !cfg_.modSlowGageDrain; onConfigChanged();
+            logLine(cfg_.modSlowGageDrain ? L"Mod Stamina longa ligado: o Gun Gage demora 4x mais para acabar (vale ao iniciar o jogo)."
+                                          : L"Mod Stamina longa desligado.");
+            break;
+        case ACT_MOD_FAST_GAGE:
+            cfg_.modFastGageFill = !cfg_.modFastGageFill; onConfigChanged();
+            logLine(cfg_.modFastGageFill ? L"Mod Encha rápido ligado: o Gun Gage enche 5x mais rápido em qualquer dificuldade (vale ao iniciar o jogo)."
+                                         : L"Mod Encha rápido desligado.");
+            break;
+        case ACT_MOD_LOW_DAMAGE:
+            cfg_.modLowDamage = !cfg_.modLowDamage; onConfigChanged();
+            logLine(cfg_.modLowDamage ? L"Mod Menos dano ligado: perda de HP reduzida a 10% para todos os personagens (vale ao iniciar o jogo)."
+                                      : L"Mod Menos dano desligado.");
             break;
         case ACT_TOGGLE_WIDE:
             cfg_.widescreen = !cfg_.widescreen; onConfigChanged();

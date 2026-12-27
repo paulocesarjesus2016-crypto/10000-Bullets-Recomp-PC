@@ -1,5 +1,5 @@
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..d1cad1c 100644
+index c79a457..e160819 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -52,6 +52,7 @@
@@ -10,7 +10,7 @@ index c79a457..d1cad1c 100644
  #include <stdexcept>
  #ifndef __EMSCRIPTEN__
  #include <condition_variable>
-@@ -353,6 +354,36 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -353,6 +354,214 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -44,18 +44,196 @@ index c79a457..d1cad1c 100644
 +                 static_cast<unsigned long long>(g_frames), bonus);
 +}
 +
++// Flag de ambiente (PS2_*): ativo quando definido e diferente de "0".
++bool env_flag(const char *name) {
++    const std::string v = os::env(name);
++    return !v.empty() && v != "0";
++}
++
++// Mods de jogo (secao MODS do launcher). O gerenciador do jogador fica em [0x802810]:
++//   +0x56C tiros usados no pente, +0x570 capacidade do pente, +0x580 timer do estado da arma,
++//   +0x61E fase da recarga (0 = ainda vai recarregar, 1/2 = recarga/aviso), +0x57A estado.
++// PS2_AMMO50=1      : pistolas do Crow (pente 14) passam a ter pente 50.
++// PS2_FAST_RELOAD=1 : recarga mais rapida (acelera o timer enquanto o pente esta vazio).
++// PS2_SLOW_GAGE_DRAIN=1 : Gun Gage perde so 25% do valor a cada gasto (drena 4x mais devagar).
++// PS2_FAST_GAGE_FILL=1  : recarga automatica do Gun Gage 5x mais rapida (em qualquer dificuldade).
++// PS2_LOW_DAMAGE=1      : dano no HP reduzido a 10% (perde 1 ponto a cada 10 de dano).
++void store_f32(std::uint32_t addr, float f) {
++    std::uint32_t b;
++    std::memcpy(&b, &f, 4);
++    st32(addr, b);
++}
++
++void apply_game_mods() {
++    static const bool ammo50 = env_flag("PS2_AMMO50");
++    static const bool fast_reload = env_flag("PS2_FAST_RELOAD");
++    static const bool slow_gage = env_flag("PS2_SLOW_GAGE_DRAIN");
++    static const bool fast_gage = env_flag("PS2_FAST_GAGE_FILL");
++    static const bool low_damage = env_flag("PS2_LOW_DAMAGE");
++
++    // Barras do jogador em 0x7FB700 (4 entradas de 0x18 bytes; entrada 0 = Gun Gage, 1 = HP):
++    // +0 short maximo, +4 float maximo, +8 short velocidade (unidades/s), +0xC float incremento
++    // por frame (velocidade/60), +0x10 short atual, +0x14 float atual. O HUD le o atual (+0x10)
++    // e o maximo (+0); o jogo altera o atual via 0x27A5B8 (dano/gasto), 0x27A660 (reset) e
++    // 0x27A3F0 (recarga automatica de +0xC por frame). Os mods 3..5 agem nesses valores.
++    constexpr std::uint32_t kBarBase = 0x7FB700u, kBarStride = 0x18u;
++    const bool barsValid = static_cast<std::int16_t>(ld16(kBarBase)) > 0 &&
++                           static_cast<std::int16_t>(ld16(kBarBase + kBarStride)) > 0;
++    if (barsValid && (slow_gage || fast_gage || low_damage)) {
++        static bool logged_slow = false, logged_fast = false, logged_low = false;
++        static std::uint64_t last_frame = ~0ull;
++        static int last_gage = -1, last_hp = -1, last_boosted = -1;
++        const auto read_bar = [](std::uint32_t i) {
++            return static_cast<int>(static_cast<std::int16_t>(ld16(kBarBase + i * kBarStride + 0x10u)));
++        };
++        const auto max_bar = [](std::uint32_t i) {
++            return static_cast<int>(static_cast<std::int16_t>(ld16(kBarBase + i * kBarStride)));
++        };
++        const auto write_bar = [](std::uint32_t i, int v) {
++            const std::uint32_t a = kBarBase + i * kBarStride;
++            st16(a + 0x10u, static_cast<std::uint16_t>(v));
++            store_f32(a + 0x14u, static_cast<float>(v));
++        };
++        if (last_frame != ~0ull && g_frames != last_frame + 1) { last_gage = last_hp = -1; last_boosted = -1; }
++        if (g_frames != last_frame) {
++            const int gage = read_bar(0), hp = read_bar(1);
++            if (slow_gage) {
++                if (last_gage < 0) last_gage = gage;
++                if (gage < last_gage) {
++                    const int drop = last_gage - gage;
++                    int now = last_gage - (drop + 3) / 4;   // perde 25% do gasto (drena 4x mais devagar)
++                    if (now > max_bar(0)) now = max_bar(0);
++                    if (now < 0) now = 0;
++                    write_bar(0, now);
++                    if (!logged_slow) {
++                        logged_slow = true;
++                        std::fprintf(stderr, "[mod] frame %llu: gage drenou %d -> %d (PS2_SLOW_GAGE_DRAIN)\n",
++                                     static_cast<unsigned long long>(g_frames), drop, last_gage - now);
++                    }
++                    last_gage = now;
++                } else {
++                    last_gage = gage;
++                }
++            }
++            if (low_damage) {
++                if (last_hp < 0) last_hp = hp;
++                if (hp < last_hp) {
++                    const int dmg = last_hp - hp;
++                    const int loss = (dmg + 9) / 10;   // 10% do dano (arredonda para cima)
++                    int now = last_hp - loss;
++                    if (now > max_bar(1)) now = max_bar(1);
++                    if (now < 0) now = 0;
++                    write_bar(1, now);
++                    if (!logged_low) {
++                        logged_low = true;
++                        std::fprintf(stderr, "[mod] frame %llu: dano %d reduzido para %d (PS2_LOW_DAMAGE)\n",
++                                     static_cast<unsigned long long>(g_frames), dmg, last_hp - now);
++                    }
++                    last_hp = now;
++                } else {
++                    last_hp = hp;
++                }
++            }
++            last_frame = g_frames;
++        }
++        if (fast_gage) {
++            const int speed = static_cast<std::int16_t>(ld16(kBarBase + 0x08u));
++            int want = speed;
++            if (speed > 0) {
++                if (last_boosted > 0 && speed == last_boosted) {
++                    want = last_boosted;   // valor já multiplicado por nós
++                } else {
++                    long long boosted = static_cast<long long>(speed) * 5;
++                    if (boosted > 150) boosted = 150;
++                    want = static_cast<int>(boosted);
++                }
++            }
++            if (want != speed) {
++                st16(kBarBase + 0x08u, static_cast<std::uint16_t>(want));
++                store_f32(kBarBase + 0x0Cu, static_cast<float>(want) / 60.0f);
++            }
++            if (want > 0 && want != last_boosted && !logged_fast) {
++                logged_fast = true;
++                std::fprintf(stderr, "[mod] frame %llu: recarga do gage %d -> %d/s (PS2_FAST_GAGE_FILL)\n",
++                             static_cast<unsigned long long>(g_frames), speed, want);
++            }
++            last_boosted = want;
++        }
++    }
++
++    if (!ammo50 && !fast_reload) return;
++    static bool logged_ammo = false, logged_reload = false;
++    const std::uint32_t mgr = ld32(0x802810u);
++    if (mgr < 0x100000u || mgr >= 0x01FFF000u) return;   // fora do jogo / boot
++    if (ammo50) {
++        if (ld32(mgr + 0x570u) == 14u) {
++            st32(mgr + 0x570u, 50u);
++            if (!logged_ammo) {
++                logged_ammo = true;
++                std::fprintf(stderr, "[mod] frame %llu: pente 14 -> 50 (PS2_AMMO50)\n", static_cast<unsigned long long>(g_frames));
++            }
++        }
++    }
++    if (fast_reload) {
++        // Recarga normal (estados 1..4 de +0x57A): 1 sobe a arma, 2 interpola +0x57C ate 1.0, 3 espera
++        // +0x580 >= limiar e a animacao terminar (0x382628) para reabastecer o pente (0x61E 0->1->2),
++        // 4 abaixa a arma (+0x57C ate 0). Aceleramos 57C nos estados 2/4, +0x580 no estado 3 e pulamos
++        // a espera da animacao quando o pente ja foi reabastecido e os dois cliques tocaram (0x61E==2).
++        const std::uint8_t st = ld8(mgr + 0x57Au);
++        if (st >= 1 && st <= 4) {
++            const auto get_f = [&](std::uint32_t off) {
++                const std::uint32_t b = ld32(mgr + off);
++                float f;
++                std::memcpy(&f, &b, 4);
++                return f;
++            };
++            const auto set_f = [&](std::uint32_t off, float f) {
++                std::uint32_t b;
++                std::memcpy(&b, &f, 4);
++                st32(mgr + off, b);
++            };
++            if (st == 2) {
++                const float f = get_f(0x57Cu);
++                if (f < 1.0f) set_f(0x57Cu, f + 0.18f < 1.0f ? f + 0.18f : 1.0f);
++            } else if (st == 3) {
++                const std::uint32_t prog = ld32(mgr + 0x580u);
++                const std::uint8_t phase = ld8(mgr + 0x61Eu);
++                if (phase == 2) {
++                    // Mesmas limpezas feitas por 0x3861F0/estado 3 antes de entrar no estado 4;
++                    // o loop de 0x2d5450(parte, 0) so avanca interpolacao com dt=0 (sem efeito).
++                    st32(mgr + 0x550u, 0u);
++                    st32(mgr + 0x554u, 0u);
++                    st32(mgr + 0x558u, 0u);
++                    st32(mgr + 0x55Cu, 0u);
++                    st8(mgr + 0x577u, 0);
++                    st8(mgr + 0x57Au, 4);
++                    if (!logged_reload) {
++                        logged_reload = true;
++                        std::fprintf(stderr, "[mod] frame %llu: recarga acelerada (PS2_FAST_RELOAD)\n", static_cast<unsigned long long>(g_frames));
++                    }
++                } else {
++                    st32(mgr + 0x580u, prog + 8u);   // ~1,15 + 8 por frame
++                }
++            } else if (st == 4) {
++                const float f = get_f(0x57Cu);
++                if (f > 0.0f) set_f(0x57Cu, f - 0.22f > 0.0f ? f - 0.22f : 0.0f);
++            }
++        }
++    }
++}
++
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -374,6 +405,7 @@ void apply_patches(bool boot) {
+@@ -374,6 +583,7 @@ void apply_patches(bool boot) {
              const Patch &p = g_options.wide_patches[i];
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
-+    if (!boot) apply_skill_points();
++    if (!boot) { apply_skill_points(); apply_game_mods(); }
  }
  
  // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
-@@ -988,6 +1020,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
+@@ -988,6 +1198,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
      }
  }
  
@@ -110,7 +288,7 @@ index c79a457..d1cad1c 100644
  }
  
  bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-@@ -1045,7 +1125,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+@@ -1045,7 +1303,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
              }
          }
      }
