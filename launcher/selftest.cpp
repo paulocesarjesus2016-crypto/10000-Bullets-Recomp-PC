@@ -674,11 +674,24 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                     if (v >= 32767 || v <= -32767) ++clipped;
                     sq += (double)v * (double)v;
                 }
+                // Correlação L/R: o interleave correto (blocos de 0x400 bytes) deixa os canais coerentes;
+                // interleave errado (bloco a bloco) derruba a correlação e produz o áudio "xiado".
+                double corrLR = 0.0;
+                if (ch == 2 && n >= 2) {
+                    const double m = (double)(n / 2);
+                    double sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0;
+                    for (size_t i = 0; i + 1 < n; i += 2) {
+                        const double x = (double)pcm[i], y = (double)pcm[i + 1];
+                        sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+                    }
+                    const double vx = sxx - sx * sx / m, vy = syy - sy * sy / m;
+                    if (vx > 0.0 && vy > 0.0) corrLR = (sxy - sx * sy / m) / std::sqrt(vx * vy);
+                }
                 const double clipPct = n ? (100.0 * (double)clipped / (double)n) : 100.0;
                 const double rms = n ? std::sqrt(sq / (double)n) / 32768.0 : 0.0;
-                cleanDecode = n > 1000000 && clipPct < 0.05 && rms > 0.03 && rms < 0.5;
-                wchar_t cbuf[96];
-                swprintf(cbuf, 96, L" amostras=%zu cortadas=%.3f%% rms=%.3f", n, clipPct, rms);
+                cleanDecode = n > 1000000 && clipPct < 0.05 && rms > 0.03 && rms < 0.5 && ch == 2 && corrLR > 0.7;
+                wchar_t cbuf[128];
+                swprintf(cbuf, 128, L" amostras=%zu cortadas=%.3f%% rms=%.3f corrLR=%+.3f", n, clipPct, rms, corrLR);
                 cleanDetail = cbuf;
             }
             wavOk = ext && riff && rate == streams[t].rate && ch == streams[t].channels && bits == 16 && dataBytes > 1000000 &&

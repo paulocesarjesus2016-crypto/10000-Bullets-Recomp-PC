@@ -52,7 +52,9 @@ $env:PATH = "$binDir;$env:PATH"
 $icon = Join-Path $launcher 'app.ico'
 if (-not (Test-Path -LiteralPath $icon)) {
     Write-Host '[launcher] app.ico ausente; gerando com scripts\make-icon.ps1'
-    $gen = Invoke-Tool 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'make-icon.ps1'))
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $psExe)) { $psExe = (Get-Process -Id $PID).Path }
+    $gen = Invoke-Tool $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'make-icon.ps1'))
     if ($gen -ne 0 -or -not (Test-Path -LiteralPath $icon)) { throw 'Não foi possível gerar launcher\app.ico' }
 }
 

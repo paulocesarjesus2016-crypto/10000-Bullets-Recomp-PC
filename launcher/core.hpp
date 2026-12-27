@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.2.0";
+constexpr const wchar_t* kLauncherVersion = L"0.2.1";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -140,7 +140,7 @@ struct MusicStream {
 };
 
 // Versão do decodificador ADPCM (muda quando a decodificação é corrigida; invalida WAVs antigos).
-constexpr int kMusicDecoderVersion = 2;
+constexpr int kMusicDecoderVersion = 3;
 
 bool loadMusicIndex(const Paths& paths, const std::wstring& isoPath, std::vector<MusicStream>& out, std::wstring* error = nullptr);
 // Garante que o cache de WAVs em saves\music foi gerado pela versão atual do decodificador:

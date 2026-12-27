@@ -11,6 +11,10 @@ param(
     [string]$LogFile = ''
 )
 $ErrorActionPreference = 'Stop'
+# Caminho absoluto do PowerShell: o env.ps1 do backend (dot-sourced mais abaixo) reescreve o PATH
+# sem a pasta WindowsPowerShell, entao chamar "powershell.exe" pelo nome deixa de funcionar.
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if (-not (Test-Path -LiteralPath $psExe)) { $psExe = (Get-Process -Id $PID).Path }
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root 'backend'
 if (-not $LogFile) { $LogFile = Join-Path $root 'build-game.log' }
@@ -32,7 +36,7 @@ if (-not (Test-Path (Join-Path $backend 'tools\portable\env.ps1')) -or -not (Tes
     # Primeira vez (ou clone novo): baixa o backend + toolchain portatil e compila as ferramentas dele.
     Write-Host '[build-game] backend/toolchain ausente; executando setup-backend.ps1 (o primeiro download tem ~1 GB)...'
     $ErrorActionPreference = 'Continue'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'setup-backend.ps1')
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'setup-backend.ps1')
     $setupCode = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($setupCode -ne 0) { throw "setup-backend.ps1 falhou (exit=$setupCode)" }
@@ -42,7 +46,7 @@ Enable-PortableTools -BackendDir $backend
 # Backend ja existente pode ter vindo de um clone antigo: reaplica os patches do BulletsRecomp (idempotente).
 $applyScript = Join-Path $PSScriptRoot 'apply-patches.ps1'
 if (Test-Path -LiteralPath $applyScript) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $applyScript -Backend $backend
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File $applyScript -Backend $backend
     if ($LASTEXITCODE -ne 0) { throw "apply-patches.ps1 falhou (exit $LASTEXITCODE)" }
 }
 

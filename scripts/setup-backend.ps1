@@ -6,6 +6,9 @@ param(
     [string]$Commit = '8e7b63b14a41a3b0996bb54e551362510e2cef4e'
 )
 $ErrorActionPreference = 'Stop'
+# Caminho absoluto do PowerShell: depois do env.ps1 do backend o PATH nao tem mais a pasta WindowsPowerShell.
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if (-not (Test-Path -LiteralPath $psExe)) { $psExe = (Get-Process -Id $PID).Path }
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root 'backend'
 $log = Join-Path $root 'setup.log'
@@ -52,14 +55,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $backend 'scripts\portable.ps1'))) {
 # Patches do BulletsRecomp (mempatch PC + pontos de habilidade, carregamento rapido, titulo limpo, dump e pack de texturas).
 $applyScript = Join-Path $PSScriptRoot 'apply-patches.ps1'
 if (Test-Path -LiteralPath $applyScript) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $applyScript -Backend $backend
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File $applyScript -Backend $backend
     if ($LASTEXITCODE -ne 0) { throw "apply-patches.ps1 falhou (exit $LASTEXITCODE)" }
 }
 
 $portable = Join-Path $backend 'tools\portable'
 if (-not (Test-Path (Join-Path $portable 'llvm-mingw\bin\clang++.exe'))) {
     Write-Host '[setup] baixando toolchain portatil (llvm-mingw, cmake, ninja, python, mingit, busybox)...'
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $backend 'scripts\portable.ps1')
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $backend 'scripts\portable.ps1')
     if ($LASTEXITCODE -ne 0) { throw "portable.ps1 falhou (exit $LASTEXITCODE)" }
 }
 

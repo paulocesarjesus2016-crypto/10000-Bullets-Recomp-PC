@@ -15,6 +15,10 @@ param(
     [int]$Rounds = 8
 )
 $ErrorActionPreference = 'Stop'
+# Caminho absoluto do PowerShell: o env.ps1 do backend (usado por build-game.ps1/setup-backend.ps1) deixa o PATH
+# apenas com o toolchain portatil, entao chamar "powershell.exe" pelo nome pode falhar em janelas abertas pelo backend.
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if (-not (Test-Path -LiteralPath $psExe)) { $psExe = (Get-Process -Id $PID).Path }
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root 'backend'
 $exe = Join-Path $root 'BulletsRecomp.exe'
@@ -45,7 +49,7 @@ $portSh = Join-Path $backend 'scripts\port.sh'
 $envSh = Join-Path $backend 'tools\portable\env.ps1'
 if ($Setup -or -not (Test-Path -LiteralPath $portSh) -or -not (Test-Path -LiteralPath $envSh)) {
     Write-Host '[build] preparando backend e toolchain portatil...'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'setup-backend.ps1')
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'setup-backend.ps1')
     if ($LASTEXITCODE -ne 0) { throw "setup-backend.ps1 falhou (exit=$LASTEXITCODE)" }
 } else {
     Write-Host '[build] backend e toolchain ja presentes (use -Setup para reconfigurar).'
@@ -64,7 +68,7 @@ if ($SkipGame) {
     if ($NoExplore) { $gameArgs += '-NoExplore' }
     if ($Widescreen) { $gameArgs += '-Widescreen' }
     Write-Host "[build] compilando o jogo '$Name' a partir de $Iso ..."
-    & powershell.exe @gameArgs
+    & $psExe @gameArgs
     if ($LASTEXITCODE -ne 0) { throw "build-game.ps1 falhou (exit=$LASTEXITCODE)" }
 }
 
@@ -75,7 +79,7 @@ if ($SkipLauncher) {
     Write-Host "[build] launcher ja compilado: $exe (use -RebuildLauncher para refazer)"
 } else {
     Write-Host '[build] compilando o launcher...'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build-launcher.ps1')
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build-launcher.ps1')
     if ($LASTEXITCODE -ne 0) { throw "build-launcher.ps1 falhou (exit=$LASTEXITCODE)" }
 }
 

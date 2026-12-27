@@ -1605,10 +1605,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(kInnerL, 644.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES");
     static const wchar_t* const notes[5] = {
-        L"• Música “Junk! Junk! Junk!” (faixa 3) na abertura",
+        L"• Música “Junk! Junk! Junk!” (faixa 3) sem chiado",
+        L"• Build do port corrigido (PREPARAR PORT → JOGAR)",
         L"• Novo visual PC Recompilation em aço e vermelho",
-        L"• Tempo de jogo e última jogada no launcher",
-        L"• Mod de pontos de habilidade configurável",
+        L"• Tempo de jogo, última jogada e pontos de habilidade",
         L"• Updater e releases direto pelo GitHub",
     };
     float ny = 661.0f;

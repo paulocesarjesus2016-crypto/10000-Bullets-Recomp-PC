@@ -803,33 +803,39 @@ bool loadMusicIndex(const Paths& paths, const std::wstring& isoPath, std::vector
 }
 
 namespace {
+// Decodificador ADPCM do SPU2 (PS2), igual ao do hardware (e ao usado pelo runtime do jogo):
+//   bloco de 16 bytes: byte 0 = shift (nibble baixo) / filtro (nibble alto), byte 1 = flags,
+//   bytes 2..15 = 28 amostras de 4 bits (nibble baixo primeiro).
+//   residual = ((int16)(nibble << 12)) >> shift
+//   amostra  = clamp(residual + ((h1*f0 + h2*f1 + 32) >> 6))
+// O estado (h1, h2) continua de bloco em bloco dentro do mesmo canal.
 struct AdpcmDec {
     int h1 = 0, h2 = 0;
-    // Coeficientes do ADPCM do SPU2 (PS2): 60/64, 115/64, 98/64, 122/64 e -52/64, -55/64, -60/64.
-    static constexpr double kC1[5] = {0.0, 0.9375, 1.796875, 1.53125, 1.90625};
-    static constexpr double kC2[5] = {0.0, 0.0, -0.8125, -0.859375, -0.9375};
+    static constexpr int kFilter[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
+
+    // Deslocamento aritmético (piso) portátil, equivalente ao >> de inteiros negativos.
+    static int shiftArith(int v, int sh) {
+        return v >= 0 ? (v >> sh) : -(((-v) + ((1 << sh) - 1)) >> sh);
+    }
+
     void decodeBlock(const std::uint8_t* b, std::int16_t*& out) {
         const int shift = b[0] & 0x0F;
         int filt = (b[0] >> 4) & 0x0F;
         if (filt > 4) filt = 4;
-        const double c1 = kC1[filt], c2 = kC2[filt];
+        const int f0 = kFilter[filt][0], f1 = kFilter[filt][1];
         for (int i = 2; i < 16; ++i) {
             const int byte = b[i];
             for (int k = 0; k < 2; ++k) {
-                int nib = k == 0 ? (byte & 0x0F) : (byte >> 4);
-                int s = nib >= 8 ? nib - 16 : nib;
-                std::int64_t v;
-                if (shift > 12) {
-                    v = ((std::int64_t)s * 4096) << (shift - 12);
-                } else {
-                    v = ((std::int64_t)s * 4096) >> (12 - shift);
-                }
-                v += (std::int64_t)(c1 * h1) + (std::int64_t)(c2 * h2);
-                if (v > 32767) v = 32767;
-                else if (v < -32768) v = -32768;
+                const int nib = k == 0 ? (byte & 0x0F) : (byte >> 4);
+                int sample = nib << 12;
+                if (sample >= 0x8000) sample -= 0x10000; // (int16_t)(nibble << 12)
+                sample = shiftArith(sample, shift);
+                sample += shiftArith(h1 * f0 + h2 * f1 + 32, 6);
+                if (sample > 32767) sample = 32767;
+                else if (sample < -32768) sample = -32768;
                 h2 = h1;
-                h1 = (int)v;
-                *out++ = (std::int16_t)v;
+                h1 = sample;
+                *out++ = (std::int16_t)sample;
             }
         }
     }
@@ -845,8 +851,8 @@ bool prepareMusicCache(const Paths& paths, std::wstring* error) {
         if (!txt.empty() && txt[0] == 0xFEFF) txt.erase(0, 1);
         if (trim(txt) == want) return true;
     }
-    // Decodificador mudou (ex.: correção dos coeficientes ADPCM do filtro 4): os WAVs em cache
-    // foram gerados com o decodificador antigo e precisam ser refeitos.
+    // Decodificador mudou (ex.: correção do interleave e da fórmula ADPCM na versão 3): os WAVs
+    // em cache foram gerados com o decodificador antigo e precisam ser refeitos.
     if (!ensureDir(paths.musicDir)) {
         if (error) *error = L"Não foi possível preparar a pasta de música.";
         return false;
@@ -892,20 +898,45 @@ bool extractMusicTrack(const std::wstring& isoPath, const MusicStream& stream, c
     std::uint32_t channels = rd32le(data.data() + 0x10);
     if (rate < 8000 || rate > 96000) rate = stream.rate ? stream.rate : 48000;
     if (channels != 1 && channels != 2) channels = 2;
+    // Interleave do VDS no cabeçalho (+0x14): canais alternados em blocos desse tamanho em bytes
+    // (0x400 = 64 blocos de ADPCM de 16 bytes por canal), e não bloco a bloco.
+    const std::uint32_t interleave = rd32le(data.data() + 0x14);
+    size_t chunkBlocks = interleave / 16;
+    if (chunkBlocks == 0) chunkBlocks = 1;
     const size_t body = 0x800;
     const size_t end = got;
     const size_t nblocks = end > body ? (end - body) / 16 : 0;
-    const size_t perCh = channels == 2 ? (nblocks / 2) * 28 : nblocks * 28;
 
-    std::vector<std::int16_t> left(perCh), right(channels == 2 ? perCh : 0);
+    size_t framesPerCh = 0; // amostras (quadros) por canal; cada bloco de 16 bytes gera 28
+    std::vector<std::int16_t> left, right;
     if (channels == 2) {
-        AdpcmDec dec;
-        std::int16_t* out = left.data();
-        for (size_t i = 0; i + 1 < nblocks; i += 2) dec.decodeBlock(data.data() + body + i * 16, out);
-        dec = AdpcmDec();
-        out = right.data();
-        for (size_t i = 1; i < nblocks; i += 2) dec.decodeBlock(data.data() + body + i * 16, out);
+        auto channelBlockCount = [&](size_t half) {
+            size_t blocks = 0;
+            for (size_t s = 0; s < nblocks; s += 2 * chunkBlocks) {
+                const size_t first = s + half * chunkBlocks;
+                if (first >= nblocks) break;
+                blocks += std::min(chunkBlocks, nblocks - first);
+            }
+            return blocks;
+        };
+        const size_t lBlocks = channelBlockCount(0), rBlocks = channelBlockCount(1);
+        left.assign(lBlocks * 28, 0);
+        right.assign(rBlocks * 28, 0);
+        AdpcmDec decL, decR;
+        std::int16_t* pl = left.data();
+        std::int16_t* pr = right.data();
+        for (size_t s = 0; s < nblocks; s += 2 * chunkBlocks) {
+            const size_t lEnd = std::min(nblocks, s + chunkBlocks);
+            for (size_t i = s; i < lEnd; ++i) decL.decodeBlock(data.data() + body + i * 16, pl);
+            const size_t rStart = s + chunkBlocks;
+            if (rStart >= nblocks) break;
+            const size_t rEnd = std::min(nblocks, rStart + chunkBlocks);
+            for (size_t i = rStart; i < rEnd; ++i) decR.decodeBlock(data.data() + body + i * 16, pr);
+        }
+        framesPerCh = std::min(lBlocks, rBlocks) * 28;
     } else {
+        framesPerCh = nblocks * 28;
+        left.assign(framesPerCh, 0);
         AdpcmDec dec;
         std::int16_t* out = left.data();
         for (size_t i = 0; i < nblocks; ++i) dec.decodeBlock(data.data() + body + i * 16, out);
@@ -918,7 +949,7 @@ bool extractMusicTrack(const std::wstring& isoPath, const MusicStream& stream, c
         if (error) *error = L"Não foi possível gravar o WAV: " + wavPath;
         return false;
     }
-    const std::uint32_t frames = (std::uint32_t)perCh;
+    const std::uint32_t frames = (std::uint32_t)framesPerCh;
     const std::uint32_t dataBytes = frames * channels * 2;
     auto w32 = [&](std::uint32_t v) { std::uint8_t b[4] = {(std::uint8_t)v, (std::uint8_t)(v >> 8), (std::uint8_t)(v >> 16), (std::uint8_t)(v >> 24)}; std::fwrite(b, 1, 4, w); };
     auto w16 = [&](std::uint16_t v) { std::uint8_t b[2] = {(std::uint8_t)v, (std::uint8_t)(v >> 8)}; std::fwrite(b, 1, 2, w); };
@@ -926,11 +957,11 @@ bool extractMusicTrack(const std::wstring& isoPath, const MusicStream& stream, c
     std::fwrite("fmt ", 1, 4, w); w32(16); w16(1); w16((std::uint16_t)channels); w32(rate); w32(rate * channels * 2); w16((std::uint16_t)(channels * 2)); w16(16);
     std::fwrite("data", 1, 4, w); w32(dataBytes);
     if (channels == 2) {
-        std::vector<std::int16_t> inter(perCh * 2);
-        for (size_t i = 0; i < perCh; ++i) { inter[i * 2] = left[i]; inter[i * 2 + 1] = right[i]; }
+        std::vector<std::int16_t> inter(framesPerCh * 2);
+        for (size_t i = 0; i < framesPerCh; ++i) { inter[i * 2] = left[i]; inter[i * 2 + 1] = right[i]; }
         std::fwrite(inter.data(), 2, inter.size(), w);
     } else {
-        std::fwrite(left.data(), 2, left.size(), w);
+        std::fwrite(left.data(), 2, framesPerCh, w);
     }
     const bool ok = std::ferror(w) == 0;
     std::fclose(w);
