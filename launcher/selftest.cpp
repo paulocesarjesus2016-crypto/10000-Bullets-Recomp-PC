@@ -230,6 +230,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
     sample.modSlowGageDrain = true;
     sample.modFastGageFill = true;
     sample.modLowDamage = true;
+    sample.modFastShoot = true;
     sample.music = false;
     sample.musicTrack = 4;
     sample.autoUpdate = false;
@@ -247,7 +248,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                     loaded.videoRate == L"ntsc" && loaded.unlockFps &&
                     !loaded.fastLoad && !loaded.pcMode && !loaded.xboxButtons && loaded.skillPoints == 12345 &&
                     loaded.modAmmo50 && loaded.modFastReload && loaded.modSlowGageDrain && loaded.modFastGageFill &&
-                    loaded.modLowDamage &&
+                    loaded.modLowDamage && loaded.modFastShoot &&
                     !loaded.music && loaded.musicTrack == 4 && !loaded.autoUpdate &&
                     loaded.playSeconds == 4567 && loaded.lastPlayed == 1766800000LL;
         r.check(same, L"config-roundtrip", L"launcher.ini gravado e relido com todos os campos (inclui [launch]/[mods]/[launcher])", saved ? L"valores relidos diferentes do gravado" : (L"falha ao gravar: " + err));
@@ -263,7 +264,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
              loaded.videoRate == L"pal" && !loaded.unlockFps && loaded.name == L"10000bullets" &&
              loaded.fastLoad && loaded.pcMode && loaded.xboxButtons && loaded.skillPoints == 5000 &&
              !loaded.modAmmo50 && !loaded.modFastReload && !loaded.modSlowGageDrain && !loaded.modFastGageFill &&
-             !loaded.modLowDamage &&
+             !loaded.modLowDamage && !loaded.modFastShoot &&
              loaded.music && loaded.musicTrack == kDefaultMusicTrack && loaded.autoUpdate &&
              loaded.playSeconds == 0 && loaded.lastPlayed == 0;
         ok = ok && kDefaultMusicTrack == 2 && musicTrackTitle(kDefaultMusicTrack) == L"Junk! Junk! Junk!" &&
@@ -289,7 +290,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
              loaded.mute && loaded.runAhead == 1;
         ok = ok && loaded.fastLoad && loaded.pcMode && loaded.xboxButtons && loaded.skillPoints == 5000 &&
              !loaded.modAmmo50 && !loaded.modFastReload && !loaded.modSlowGageDrain && !loaded.modFastGageFill &&
-             !loaded.modLowDamage &&
+             !loaded.modLowDamage && !loaded.modFastShoot &&
              loaded.music && loaded.musicTrack == kDefaultMusicTrack && loaded.autoUpdate;
         r.check(ok, L"config-legado", L"launcher.ini 0.1.0 mantém [video]/[audio] e recebe os padrões novos (música ligada, faixa 3 = Junk! Junk! Junk!)", L"leitura do formato antigo inesperada");
     }
@@ -442,6 +443,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && envValue(p1, L"PS2_SLOW_GAGE_DRAIN", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_FAST_GAGE_FILL", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_LOW_DAMAGE", f) == L"" && f;
+        ok = ok && envValue(p1, L"PS2_FAST_SHOOT", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_MEMPATCH", f) == L"" && f;         // arquivo ainda não gerado
         ok = ok && envValue(p1, L"PS2_TEX_PACK", f) == L"" && f;         // pasta ainda não sincronizada
         ok = ok && envValue(p1, L"PS2_TEX_DUMP", f) == L"" && f;
@@ -487,6 +489,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         enabled.modSlowGageDrain = true;
         enabled.modFastGageFill = true;
         enabled.modLowDamage = true;
+        enabled.modFastShoot = true;
         fs::remove(fs::path(tmpPaths.mempatchPath), ec);
         LaunchPlan pSkill = buildLaunchPlan(tmpPaths, enabled, iso, false);
         bool okSkill = pSkill.ok && envValue(pSkill, L"PS2_CD_FAST", f) == L"1" && f &&
@@ -498,7 +501,8 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                        envValue(pSkill, L"PS2_FAST_RELOAD", f) == L"1" && f &&
                        envValue(pSkill, L"PS2_SLOW_GAGE_DRAIN", f) == L"1" && f &&
                        envValue(pSkill, L"PS2_FAST_GAGE_FILL", f) == L"1" && f &&
-                       envValue(pSkill, L"PS2_LOW_DAMAGE", f) == L"1" && f;
+                       envValue(pSkill, L"PS2_LOW_DAMAGE", f) == L"1" && f &&
+                       envValue(pSkill, L"PS2_FAST_SHOOT", f) == L"1" && f;
         writeFileText(tmpPaths.mempatchPath, L"# fake\n");
         LaunchPlan pMempatch = buildLaunchPlan(tmpPaths, enabled, iso, false);
         bool okMem = pMempatch.ok && envValue(pMempatch, L"PS2_MEMPATCH", f) == tmpPaths.mempatchPath && f;
@@ -515,7 +519,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         LaunchPlan p3 = buildLaunchPlan(paths, minimal, iso, true);
         bool ok3 = !p3.ok && contains(p3.error, L"Runner");
         r.check(ok && ok2 && okSkill && okMem && okNoPatches && ok3, L"launch-plan",
-                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 5 mods de jogo), --patches e erro de runner ausente ok",
+                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 6 mods de jogo), --patches e erro de runner ausente ok",
                 L"plano de execução inesperado (p1=" + std::to_wstring(ok) + L" p2=" + std::to_wstring(ok2) + L" skill=" +
                     std::to_wstring(okSkill) + L" mempatch=" + std::to_wstring(okMem) + L" patches=" + std::to_wstring(okNoPatches) +
                     L" check=" + std::to_wstring(ok3) + L")");

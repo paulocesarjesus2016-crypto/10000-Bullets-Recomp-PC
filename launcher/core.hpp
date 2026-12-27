@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.2.4";
+constexpr const wchar_t* kLauncherVersion = L"0.2.5";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -56,6 +56,7 @@ struct Config {
     bool modSlowGageDrain = false;       // PS2_SLOW_GAGE_DRAIN=1: Gun Gage/stamina demora 4x mais para acabar
     bool modFastGageFill = false;        // PS2_FAST_GAGE_FILL=1 : Gun Gage enche 5x mais rapido em qualquer dificuldade
     bool modLowDamage = false;           // PS2_LOW_DAMAGE=1    : dano no HP reduzido a 10% para todos os personagens
+    bool modFastShoot = false;           // PS2_FAST_SHOOT=1    : tiro rapido (disparo imediato e rajada segurando o botao de tiro)
     // [launcher]
     bool music = true;                   // música no launcher (extraída da ISO do usuário)
     int musicTrack = kDefaultMusicTrack; // 0..19 (padrão 2 = "Junk! Junk! Junk!")

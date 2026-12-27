@@ -1,5 +1,5 @@
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..e160819 100644
+index c79a457..5707721 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -52,6 +52,7 @@
@@ -10,7 +10,7 @@ index c79a457..e160819 100644
  #include <stdexcept>
  #ifndef __EMSCRIPTEN__
  #include <condition_variable>
-@@ -353,6 +354,214 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -353,6 +354,279 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -53,11 +53,14 @@ index c79a457..e160819 100644
 +// Mods de jogo (secao MODS do launcher). O gerenciador do jogador fica em [0x802810]:
 +//   +0x56C tiros usados no pente, +0x570 capacidade do pente, +0x580 timer do estado da arma,
 +//   +0x61E fase da recarga (0 = ainda vai recarregar, 1/2 = recarga/aviso), +0x57A estado.
++//   +0x577 estado da acao da arma (0 = livre, 1..4 = disparo em andamento, tabela 0x701B50),
++//   +0x578 progresso do disparo (0 ate o limiar de +0x579, 0x10 normalmente) e +0x574 arma atual.
 +// PS2_AMMO50=1      : pistolas do Crow (pente 14) passam a ter pente 50.
 +// PS2_FAST_RELOAD=1 : recarga mais rapida (acelera o timer enquanto o pente esta vazio).
 +// PS2_SLOW_GAGE_DRAIN=1 : Gun Gage perde so 25% do valor a cada gasto (drena 4x mais devagar).
 +// PS2_FAST_GAGE_FILL=1  : recarga automatica do Gun Gage 5x mais rapida (em qualquer dificuldade).
 +// PS2_LOW_DAMAGE=1      : dano no HP reduzido a 10% (perde 1 ponto a cada 10 de dano).
++// PS2_FAST_SHOOT=1      : tiro rapido (o disparo sai no frame seguinte ao toque e segurar o botao de tiro da rajada).
 +void store_f32(std::uint32_t addr, float f) {
 +    std::uint32_t b;
 +    std::memcpy(&b, &f, 4);
@@ -70,6 +73,7 @@ index c79a457..e160819 100644
 +    static const bool slow_gage = env_flag("PS2_SLOW_GAGE_DRAIN");
 +    static const bool fast_gage = env_flag("PS2_FAST_GAGE_FILL");
 +    static const bool low_damage = env_flag("PS2_LOW_DAMAGE");
++    static const bool fast_shoot = env_flag("PS2_FAST_SHOOT");
 +
 +    // Barras do jogador em 0x7FB700 (4 entradas de 0x18 bytes; entrada 0 = Gun Gage, 1 = HP):
 +    // +0 short maximo, +4 float maximo, +8 short velocidade (unidades/s), +0xC float incremento
@@ -161,10 +165,71 @@ index c79a457..e160819 100644
 +        }
 +    }
 +
-+    if (!ammo50 && !fast_reload) return;
-+    static bool logged_ammo = false, logged_reload = false;
++    if (!ammo50 && !fast_reload && !fast_shoot) return;
++    static bool logged_ammo = false, logged_reload = false, logged_shoot = false;
 +    const std::uint32_t mgr = ld32(0x802810u);
 +    if (mgr < 0x100000u || mgr >= 0x01FFF000u) return;   // fora do jogo / boot
++    if (fast_shoot) {
++        // O jogador alterna entre as pistolas (+0x574). Nos estados de disparo +0x577 = 1..4 o
++        // progresso +0x578 sobe ate o limiar de +0x579 (0x10) e, quando ha tiro pedido
++        // (+0x554 != 0), o disparo sai e +0x578 volta para ~3 (0x385F98 troca a arma). Aqui:
++        //  - com tiro pedido, o progresso vai direto ao limiar (o disparo sai no frame seguinte em
++        //    vez de esperar o carregamento de ~13 frames);
++        //  - segurando o botao de tiro (mascara em +0x110 aplicada ao pad), o pedido e reinjetado
++        //    a cada 5 frames, dando rajada automatica enquanto o botao fica pressionado;
++        //  - os temporizadores das pistolas (+0x575/+0x576, usados na saida do estado 0x0E) sobem
++        //    4x mais rapido, encurtando o idle depois da rajada.
++        const std::uint8_t st = ld8(mgr + 0x577u);
++        const std::uint8_t full = ld8(mgr + 0x579u);
++        if (full > 0 && full <= 0x40) {
++            static std::uint64_t next_auto = 0;
++            static bool logged_auto = false;
++            const bool reloading = ld8(mgr + 0x57Au) != 0;
++            if (st >= 1 && st <= 4 && !reloading) {
++                const std::uint8_t prog = ld8(mgr + 0x578u);
++                if (ld32(mgr + 0x554u) != 0) {
++                    if (prog < full) {
++                        st8(mgr + 0x578u, full);
++                        if (!logged_shoot) {
++                            logged_shoot = true;
++                            std::fprintf(stderr, "[mod] frame %llu: disparo acelerado (PS2_FAST_SHOOT)\n",
++                                         static_cast<unsigned long long>(g_frames));
++                        }
++                    }
++                    next_auto = g_frames + 5;
++                } else if (g_frames >= next_auto && ld32(mgr + 0x56Cu) < ld32(mgr + 0x570u)) {
++                    std::uint16_t held = 0;
++                    {
++                        std::lock_guard<std::mutex> hold(g_pad_lock);
++                        // +0x110 e a mascara do botao de tiro do jogo (0x8000 = quadrado no pad padrao);
++                        // o estado do pad vem do runtime, pois +0x110 so fica ativo no frame do toque.
++                        const std::uint16_t buttons = static_cast<std::uint16_t>(g_pad_in[0].buttons);
++                        held = static_cast<std::uint16_t>(buttons & (0x8000u | static_cast<std::uint16_t>(ld32(mgr + 0x110u))));
++                    }
++                    if (held != 0) {
++                        st32(mgr + 0x554u, 1u);
++                        st8(mgr + 0x578u, full);
++                        next_auto = g_frames + 5;
++                        if (!logged_auto) {
++                            logged_auto = true;
++                            std::fprintf(stderr, "[mod] frame %llu: rajada automatica (PS2_FAST_SHOOT)\n",
++                                         static_cast<unsigned long long>(g_frames));
++                        }
++                    }
++                }
++            }
++            if (((st >= 1 && st <= 4) || st == 0x0Eu) && !reloading) {
++                for (std::uint32_t i = 0; i < 2; ++i) {
++                    const std::uint32_t a = mgr + 0x575u + i;
++                    const std::uint8_t t = ld8(a);
++                    if (t < full) {
++                        const int nt = t + 3 < full ? t + 3 : full;
++                        st8(a, static_cast<std::uint8_t>(nt));
++                    }
++                }
++            }
++        }
++    }
 +    if (ammo50) {
 +        if (ld32(mgr + 0x570u) == 14u) {
 +            st32(mgr + 0x570u, 50u);
@@ -225,7 +290,7 @@ index c79a457..e160819 100644
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -374,6 +583,7 @@ void apply_patches(bool boot) {
+@@ -374,6 +648,7 @@ void apply_patches(bool boot) {
              const Patch &p = g_options.wide_patches[i];
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
@@ -233,7 +298,7 @@ index c79a457..e160819 100644
  }
  
  // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
-@@ -988,6 +1198,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
+@@ -988,6 +1263,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
      }
  }
  
@@ -288,7 +353,7 @@ index c79a457..e160819 100644
  }
  
  bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-@@ -1045,7 +1303,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+@@ -1045,7 +1368,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
              }
          }
      }

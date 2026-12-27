@@ -91,7 +91,7 @@ constexpr float kUpdatesX = kRightX + kExtrasW + 10.0f, kUpdatesW = kRightR - kU
 constexpr float kPlayX = kRightX, kPlayY = 636.0f, kPlayW = kRightW, kPlayH = 54.0f; // 636..690
 constexpr float kGearX = kW - 176.0f, kGearW = 44.0f;
 
-// Cartao EXTRAS & PROGRESSO / MODS: grade 3+2 de chips compactos (5 mods de jogo)
+// Cartao EXTRAS & PROGRESSO / MODS: grade 3+3 de chips compactos (6 mods de jogo)
 constexpr float kModX0 = kExtrasX + 14.0f;                    // 430
 constexpr float kModInnerW = kExtrasW - 28.0f;                // 362
 constexpr float kModGap = 6.0f;
@@ -105,6 +105,7 @@ enum Act : int {
     ACT_BROWSE_ISO, ACT_DETECT_ISO,
     ACT_TOGGLE_FAST, ACT_TOGGLE_PC, ACT_TOGGLE_XBOX, ACT_TOGGLE_UNLOCK,
     ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE, ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE,
+    ACT_MOD_FAST_SHOOT,
     ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL,
     ACT_TOGGLE_MUSIC, ACT_TRACK_PREV, ACT_TRACK_NEXT,
     ACT_TOGGLE_AUTO_UPDATE, ACT_CHECK_UPDATE, ACT_OPEN_REPO,
@@ -808,8 +809,7 @@ gd::RectF App::comboRect(int id) const {
 
 gd::RectF App::modChipRect(int idx) const {
     if (idx < 3) return gd::RectF(kModX0 + (float)idx * (kModW + kModGap), kModRow1Y, kModW, kModH);
-    const float off = 0.5f * (kModW + kModGap); // centraliza a dupla da 2a linha
-    return gd::RectF(kModX0 + off + (float)(idx - 3) * (kModW + kModGap), kModRow2Y, kModW, kModH);
+    return gd::RectF(kModX0 + (float)(idx - 3) * (kModW + kModGap), kModRow2Y, kModW, kModH);
 }
 
 std::wstring App::updateButtonLabel() const {
@@ -869,7 +869,7 @@ unsigned App::gameStatusColor() const {
 std::wstring App::modManagerLabel() const {
     const int active = (cfg_.pcMode ? 1 : 0) + (cfg_.xboxButtons ? 1 : 0) + (cfg_.skillPoints > 0 ? 1 : 0) +
                        (cfg_.modAmmo50 ? 1 : 0) + (cfg_.modFastReload ? 1 : 0) + (cfg_.modSlowGageDrain ? 1 : 0) +
-                       (cfg_.modFastGageFill ? 1 : 0) + (cfg_.modLowDamage ? 1 : 0);
+                       (cfg_.modFastGageFill ? 1 : 0) + (cfg_.modLowDamage ? 1 : 0) + (cfg_.modFastShoot ? 1 : 0);
     return L"Mod Manager: " + std::to_wstring(active) + (active == 1 ? L" ativo" : L" ativos");
 }
 
@@ -917,10 +917,10 @@ void App::buildHots(gd::Graphics& g) {
     for (int i = 0; i < 3; ++i)
         add(rowTogActs[i], kOptL + (float)i * (kOptTogW + kOptTileGap), kOptRowTogY, kOptTogW, kOptRowTogH);
 
-    // EXTRAS & PROGRESSO: 5 mods de jogo + musica + atalhos
-    static const int modActs[5] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
-                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE};
-    for (int i = 0; i < 5; ++i) {
+    // EXTRAS & PROGRESSO: 6 mods de jogo + musica + atalhos
+    static const int modActs[6] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT};
+    for (int i = 0; i < 6; ++i) {
         const gd::RectF r = modChipRect(i);
         add(modActs[i], r.X, r.Y, r.Width, r.Height);
     }
@@ -1641,15 +1641,15 @@ void App::drawCardExtras(gd::Graphics& g, Painter& p) {
         p.text(tx, 481.5f, *fSmall_, col(kMuted), p.fit(*fSmall_, sub, innerR - tx));
     }
 
-    // Mods de jogo (5 chips): valem ao iniciar o jogo (viram PS2_* no plano de execucao)
+    // Mods de jogo (6 chips): valem ao iniciar o jogo (viram PS2_* no plano de execucao)
     p.text(innerL + 1.0f, 503.0f, *fFieldLabel_, col(0x8B97A7), L"MODS DE JOGO (APLICADOS AO INICIAR)");
-    static const wchar_t* const modLabels[5] = {L"MUNIÇÃO 50", L"RECARGA RÁPIDA", L"STAMINA LONGA",
-                                                L"ENCHA RÁPIDO", L"MENOS DANO"};
-    const bool modStates[5] = {cfg_.modAmmo50, cfg_.modFastReload, cfg_.modSlowGageDrain,
-                               cfg_.modFastGageFill, cfg_.modLowDamage};
-    static const int modActs[5] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
-                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE};
-    for (int i = 0; i < 5; ++i) {
+    static const wchar_t* const modLabels[6] = {L"MUNIÇÃO 50", L"RECARGA RÁPIDA", L"STAMINA LONGA",
+                                                L"ENCHA RÁPIDO", L"MENOS DANO", L"TIRO RÁPIDO"};
+    const bool modStates[6] = {cfg_.modAmmo50, cfg_.modFastReload, cfg_.modSlowGageDrain,
+                               cfg_.modFastGageFill, cfg_.modLowDamage, cfg_.modFastShoot};
+    static const int modActs[6] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+                                   ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT};
+    for (int i = 0; i < 6; ++i) {
         const gd::RectF r = modChipRect(i);
         drawModChip(g, p, r.X, r.Y, r.Width, r.Height, modLabels[i], modStates[i], modActs[i]);
     }
@@ -1740,10 +1740,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• 5 mods de jogo em MODS: munição 50, recarga rápida, Gun Gage e menos dano",
+        L"• 6 mods em MODS: novidade TIRO RÁPIDO (disparo na hora e rajada ao segurar)",
         L"• “MEMORY CARD” vira “SAVE DATA” e mensagens de save traduzidas para pt-BR",
         L"• Botões Xbox também nos diálogos, SAVE/LOAD e BATTLE PREPARATION",
-        L"• Launcher 0.2.4 · patches .pnach (código e tradução) aplicados no preparo do port",
+        L"• Launcher 0.2.5 · patches .pnach (código e tradução) aplicados no preparo do port",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
@@ -1955,6 +1955,11 @@ void App::activate(int act) {
             cfg_.modLowDamage = !cfg_.modLowDamage; onConfigChanged();
             logLine(cfg_.modLowDamage ? L"Mod Menos dano ligado: perda de HP reduzida a 10% para todos os personagens (vale ao iniciar o jogo)."
                                       : L"Mod Menos dano desligado.");
+            break;
+        case ACT_MOD_FAST_SHOOT:
+            cfg_.modFastShoot = !cfg_.modFastShoot; onConfigChanged();
+            logLine(cfg_.modFastShoot ? L"Mod Tiro rápido ligado: o toque dispara na hora e segurar o botão de tiro dá rajada (vale ao iniciar o jogo)."
+                                      : L"Mod Tiro rápido desligado.");
             break;
         case ACT_TOGGLE_WIDE:
             cfg_.widescreen = !cfg_.widescreen; onConfigChanged();

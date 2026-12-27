@@ -369,6 +369,7 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     getBool(L"mods.slow_gage_drain", out.modSlowGageDrain);
     getBool(L"mods.fast_gage_fill", out.modFastGageFill);
     getBool(L"mods.low_damage", out.modLowDamage);
+    getBool(L"mods.fast_shoot", out.modFastShoot);
     getBool(L"launcher.music", out.music);
     getInt(L"launcher.music_track", out.musicTrack);
     getBool(L"launcher.auto_update", out.autoUpdate);
@@ -426,6 +427,7 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += std::wstring(L"slow_gage_drain=") + (cfg.modSlowGageDrain ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"fast_gage_fill=") + (cfg.modFastGageFill ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"low_damage=") + (cfg.modLowDamage ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"fast_shoot=") + (cfg.modFastShoot ? L"on" : L"off") + L"\r\n";
     t += L"[launcher]\r\n";
     t += std::wstring(L"music=") + (cfg.music ? L"on" : L"off") + L"\r\n";
     t += L"music_track=" + std::to_wstring(cfg.musicTrack) + L"\r\n";
@@ -1552,6 +1554,7 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
     plan.env.emplace_back(L"PS2_SLOW_GAGE_DRAIN", cfg.modSlowGageDrain ? L"1" : L"");
     plan.env.emplace_back(L"PS2_FAST_GAGE_FILL", cfg.modFastGageFill ? L"1" : L"");
     plan.env.emplace_back(L"PS2_LOW_DAMAGE", cfg.modLowDamage ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_FAST_SHOOT", cfg.modFastShoot ? L"1" : L"");
     if (cfg.presentMode == L"fifo" || cfg.presentMode == L"mailbox" || cfg.presentMode == L"immediate")
         plan.env.emplace_back(L"PS2_PRESENT_MODE", cfg.presentMode);
     int ee = std::clamp(cfg.eeSpeed, 100, 400);

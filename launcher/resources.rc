@@ -21,11 +21,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "BulletsRecomp"
             VALUE "FileDescription", "10.000 Bullets - BulletsRecomp Launcher"
-            VALUE "FileVersion", "0.2.4.0"
+            VALUE "FileVersion", "0.2.5.0"
             VALUE "InternalName", "BulletsRecomp"
             VALUE "OriginalFilename", "BulletsRecomp.exe"
             VALUE "ProductName", "BulletsRecomp"
-            VALUE "ProductVersion", "0.2.4"
+            VALUE "ProductVersion", "0.2.5"
         END
     END
     BLOCK "VarFileInfo"
