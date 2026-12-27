@@ -1,0 +1,26 @@
+diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
+index c1a8137..8c45a4f 100644
+--- a/runtime/src/gs/pcsx2/wire.cpp
++++ b/runtime/src/gs/pcsx2/wire.cpp
+@@ -535,6 +535,21 @@ bool open(const BackendOptions& options)
+ 	// line from one picture to the next. PS2_GS_FIXES "deinterlace=n" still sets another mode.
+ 	if (std::getenv("PS2_NO_DEINTERLACE"))
+ 		EmuConfig.GS.InterlaceMode = GSInterlaceMode::Off;
++	// PS2_TEX_DUMP=<folder>: PCSX2's own texture dump under its own replacement names, <folder>/<serial>/dumps/, the names a pack
++	// uses. (The classic renderer's PS2_TEX_DUMP, under its upload keys, is separate: gpu.cpp.) A second dump for a replacement pack.
++#ifdef _WIN32
++	const wchar_t *dump_wide = _wgetenv(L"PS2_TEX_DUMP");
++	const std::string dump = dump_wide ? StringUtil::WideStringToUTF8String(dump_wide) : std::string();
++#else
++	const char *dump_env = std::getenv("PS2_TEX_DUMP");
++	const std::string dump = dump_env ? dump_env : "";
++#endif
++	if (!dump.empty() && dump != "0" && dump != "1")
++	{
++		FileSystem::CreateDirectoryPath(dump.c_str(), true);
++		EmuFolders::Textures = dump;
++		EmuConfig.GS.DumpReplaceableTextures = true;
++	}
+ 	// The texture pack (PS2_TEX_PACK): PCSX2's loader reads the chosen folder itself. It is opened switched on, so that what it finds is known.
+ 	const std::string pack = pack_folder();
+ 	GSTextureReplacements::SetExplicitDirectory(pack);

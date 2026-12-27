@@ -1,0 +1,102 @@
+diff --git a/runtime/src/iop/cdvd.cpp b/runtime/src/iop/cdvd.cpp
+index 15e2b68..3629f51 100644
+--- a/runtime/src/iop/cdvd.cpp
++++ b/runtime/src/iop/cdvd.cpp
+@@ -9,6 +9,7 @@
+ #include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #include <ctime>
+ #include <map>
+ #include <memory>
+@@ -135,7 +136,20 @@ void finish_command(std::uint32_t reason) {
+ // The last word of a kJobCdRead says which command it is: 0 a read, 1 a sceCdSeek, else the callback reason (standby 5, stop 6, pause 7).
+ constexpr std::uint32_t kSeekJob = 1;
+ 
++// PS2_CD_FAST=1 (set by the PC launcher's turbo loading): the drive answers at once instead of waiting 400 us plus 250 us a
++// sector for a read, so a load that took a few milliseconds of the console's time takes a few microseconds.
++bool fast_cd() {
++    static const bool on = [] {
++        const char *s = std::getenv("PS2_CD_FAST");
++        const bool v = s && *s && std::strcmp(s, "0") != 0;
++        if (v) std::fprintf(stderr, "[cd] PS2_CD_FAST: disc reads and drive commands answer at once (turbo loading)\n");
++        return v;
++    }();
++    return on;
++}
++
+ std::uint64_t read_cycles(std::uint32_t sectors) {
++    if (fast_cd()) return usec_to_cycles(1);
+     return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
+ }
+ 
+@@ -213,6 +227,7 @@ bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer,
+ // busy until the command ends with its callback reason (ps2sdk cdvdman.c, AFL-2.0: all of them go through cdvdman_send_ncmd). A driver
+ // that waits for the callback waited for ever while they only answered 1. A stop takes as long as in PCSX2 (CDVD.cpp, N_CD_STOP: 166 ms).
+ void drive_command(Cpu &c, const char *name, std::uint32_t reason, std::uint64_t usec) {
++    if (fast_cd()) usec = 1;
+     const bool was_busy = g_cd.busy;
+     const std::uint32_t running = g_cd.command;
+     const int running_thread = g_cd.read_thread;
+@@ -292,7 +307,7 @@ void install_cdvd() {
+             g_cd.read_thread = trace_thread();
+             g_cd.read_next = lsn;
+             disc::ready(lsn, 1);
+-            schedule(now() + std::max<std::uint64_t>(usec_to_cycles(400), far), Job{kJobCdRead, lsn, 0, 0, kSeekJob});
++            schedule(now() + (fast_cd() ? usec_to_cycles(1) : std::max<std::uint64_t>(usec_to_cycles(400), far)), Job{kJobCdRead, lsn, 0, 0, kSeekJob});
+             c.r[2] = 1;
+         }
+         if (trace_cd()) {
+diff --git a/runtime/src/iop/cdvdfsv.cpp b/runtime/src/iop/cdvdfsv.cpp
+index 755c411..49a735c 100644
+--- a/runtime/src/iop/cdvdfsv.cpp
++++ b/runtime/src/iop/cdvdfsv.cpp
+@@ -8,6 +8,8 @@
+ #include "ps2/system.hpp"
+ 
+ #include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #include <ctime>
+ #include <vector>
+ 
+@@ -71,7 +73,19 @@ std::uint32_t stream_full() {
+     return (g_stream_banks - 1) * (g_stream_buffer / g_stream_banks);
+ }
+ 
+-std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
++// PS2_CD_FAST=1 (set by the PC launcher's turbo loading): a read to the EE or the IOP answers at once, as in cdvd.cpp.
++bool fast_cd() {
++    static const bool on = [] {
++        const char *s = std::getenv("PS2_CD_FAST");
++        return s && *s && std::strcmp(s, "0") != 0;
++    }();
++    return on;
++}
++
++std::uint64_t delay(std::uint32_t sectors) {
++    if (fast_cd()) return usec_to_cycles(1);
++    return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200);
++}
+ 
+ void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
+     std::vector<std::uint8_t> data(static_cast<std::size_t>(count) * disc::kSector);
+@@ -91,7 +105,7 @@ void install_cdvdfsv() {
+     register_job(kJobFsvRead, [](const Job &j) {
+         if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream write lsn %u count %u to 0x%08X\n", j.a, j.b, j.c);
+         if (!disc::ready(j.a, j.b)) {
+-            schedule(now() + usec_to_cycles(1000), j);
++            schedule(now() + usec_to_cycles(fast_cd() ? 10 : 1000), j);
+             return;
+         }
+         if (!cd_ee_read_broken()) read_to_ee(j.a, j.b, j.c);
+@@ -100,7 +114,7 @@ void install_cdvdfsv() {
+     register_job(kJobFsvComplete, [](const Job &) { sif::complete_call(0x80000595u); });
+     register_job(kJobFsvIopRead, [](const Job &j) {
+         if (!disc::ready(j.a, j.b)) {
+-            schedule(now() + usec_to_cycles(1000), j);
++            schedule(now() + usec_to_cycles(fast_cd() ? 10 : 1000), j);
+             return;
+         }
+         if (!cd_ee_read_broken()) {

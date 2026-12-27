@@ -39,6 +39,13 @@ if (-not (Test-Path (Join-Path $backend 'tools\portable\env.ps1')) -or -not (Tes
 }
 Enable-PortableTools -BackendDir $backend
 
+# Backend ja existente pode ter vindo de um clone antigo: reaplica os patches do BulletsRecomp (idempotente).
+$applyScript = Join-Path $PSScriptRoot 'apply-patches.ps1'
+if (Test-Path -LiteralPath $applyScript) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $applyScript -Backend $backend
+    if ($LASTEXITCODE -ne 0) { throw "apply-patches.ps1 falhou (exit $LASTEXITCODE)" }
+}
+
 $logWin = [System.IO.Path]::GetFullPath($LogFile)
 $logParent = Split-Path -Parent $logWin
 if ($logParent -and -not (Test-Path -LiteralPath $logParent)) { New-Item -ItemType Directory -Path $logParent -Force | Out-Null }

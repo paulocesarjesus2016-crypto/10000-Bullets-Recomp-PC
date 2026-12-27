@@ -7,11 +7,15 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <winhttp.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
@@ -257,7 +261,7 @@ void normalizeConfig(Config& c) {
     if (safe.empty() || safe[0] == L'.') safe = kDefaultGameName;
     c.name = safe;
 
-    if (c.renderer != L"pcsx2") c.renderer = L"classic";
+    if (c.renderer != L"pcsx2" && c.renderer != L"classic") c.renderer = L"pcsx2";
     c.scale = std::clamp(c.scale, 1, 8);
     if (c.renderer == L"classic" && c.scale > 4) c.scale = 4;
 
@@ -271,6 +275,13 @@ void normalizeConfig(Config& c) {
     c.eeSpeed = std::clamp(c.eeSpeed, 100, 400);
     static const wchar_t* const langs[] = {L"auto", L"en", L"fr", L"de", L"it", L"es"};
     if (std::find_if(std::begin(langs), std::end(langs), [&](const wchar_t* l) { return c.language == l; }) == std::end(langs)) c.language = L"auto";
+
+    c.skillPoints = std::clamp(c.skillPoints, 0, 999999);
+    c.musicTrack = std::clamp(c.musicTrack, 0, kMusicTrackCount - 1);
+    if (c.playSeconds < 0) c.playSeconds = 0;
+    if (c.playSeconds > 9999999999LL) c.playSeconds = 9999999999LL;
+    if (c.lastPlayed < 0) c.lastPlayed = 0;
+    if (c.lastPlayed > 99999999999LL) c.lastPlayed = 99999999999LL;
 }
 
 bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
@@ -316,6 +327,19 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
         int n = 0;
         if (parseStrictInt(it->second, n)) dst = n;
     };
+    auto getLongLong = [&](const wchar_t* key, long long& dst) {
+        auto it = kv.find(key);
+        if (it == kv.end()) return;
+        const std::wstring s = trim(it->second);
+        if (s.empty() || s.size() > 14) return;
+        size_t i = (s[0] == L'-' || s[0] == L'+') ? 1 : 0;
+        if (i >= s.size()) return;
+        for (size_t k = i; k < s.size(); ++k)
+            if (s[k] < L'0' || s[k] > L'9') return;
+        wchar_t* end = nullptr;
+        const long long v = wcstoll(s.c_str(), &end, 10);
+        if (end && *end == L'\0') dst = v;
+    };
 
     get(L"game.iso", out.iso);
     get(L"game.name", out.name);
@@ -333,6 +357,15 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     getInt(L"advanced.run_ahead", out.runAhead);
     getInt(L"advanced.ee_speed", out.eeSpeed);
     get(L"advanced.language", out.language);
+    getBool(L"launch.fast_load", out.fastLoad);
+    getBool(L"launch.pc_mode", out.pcMode);
+    getBool(L"launch.xbox_buttons", out.xboxButtons);
+    getInt(L"mods.skill_points", out.skillPoints);
+    getBool(L"launcher.music", out.music);
+    getInt(L"launcher.music_track", out.musicTrack);
+    getBool(L"launcher.auto_update", out.autoUpdate);
+    getLongLong(L"launcher.play_seconds", out.playSeconds);
+    getLongLong(L"launcher.last_played", out.lastPlayed);
 
     out.renderer = toLower(out.renderer);
     out.look = toLower(out.look);
@@ -349,8 +382,8 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     Config cfg = cfgIn;
     normalizeConfig(cfg);
     std::wstring t;
-    t += L"; BulletsRecomp - configuracoes do launcher (10.000 Bullets, PS2 PAL SLES-53481)\r\n";
-    t += L"; Editavel pela janela Configuracoes do launcher.\r\n";
+    t += L"; BulletsRecomp - configuracoes do launcher (10.000 Bullets, SLES-53481)\r\n";
+    t += L"; Editavel pelos cartoes de opcoes do launcher ou manualmente neste arquivo.\r\n";
     t += L"[game]\r\n";
     t += L"iso=" + cfg.iso + L"\r\n";
     t += L"name=" + cfg.name + L"\r\n";
@@ -371,6 +404,18 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += L"run_ahead=" + std::to_wstring(cfg.runAhead) + L"\r\n";
     t += L"ee_speed=" + std::to_wstring(cfg.eeSpeed) + L"\r\n";
     t += L"language=" + cfg.language + L"\r\n";
+    t += L"[launch]\r\n";
+    t += std::wstring(L"fast_load=") + (cfg.fastLoad ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"pc_mode=") + (cfg.pcMode ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"xbox_buttons=") + (cfg.xboxButtons ? L"on" : L"off") + L"\r\n";
+    t += L"[mods]\r\n";
+    t += L"skill_points=" + std::to_wstring(cfg.skillPoints) + L"\r\n";
+    t += L"[launcher]\r\n";
+    t += std::wstring(L"music=") + (cfg.music ? L"on" : L"off") + L"\r\n";
+    t += L"music_track=" + std::to_wstring(cfg.musicTrack) + L"\r\n";
+    t += std::wstring(L"auto_update=") + (cfg.autoUpdate ? L"on" : L"off") + L"\r\n";
+    t += L"play_seconds=" + std::to_wstring(cfg.playSeconds) + L"\r\n";
+    t += L"last_played=" + std::to_wstring(cfg.lastPlayed) + L"\r\n";
     std::wstring dir = parentDir(path);
     if (!dir.empty()) ensureDir(dir);
     return writeFileText(path, t, error, false);
@@ -438,6 +483,618 @@ bool writeKeysIni(const std::wstring& path, const Config& cfg, std::wstring* err
     std::wstring dir = parentDir(path);
     if (!dir.empty()) ensureDir(dir);
     return writeFileText(path, text, error, false);
+}
+
+// ===========================================================================
+// Cópia de arquivos, modo PC (mempatch) e pack Xbox
+// ===========================================================================
+bool copyFileIfMissing(const std::wstring& src, const std::wstring& dst) {
+    if (!fileExists(src)) return false;
+    if (fileExists(dst)) return true;
+    std::wstring dir = parentDir(dst);
+    if (!dir.empty()) ensureDir(dir);
+    return CopyFileW(src.c_str(), dst.c_str(), TRUE) != 0 || fileExists(dst);
+}
+
+static std::uint16_t rd16le(const std::uint8_t* p) { return (std::uint16_t)(p[0] | (p[1] << 8)); }
+static std::uint32_t rd32le(const std::uint8_t* p) {
+    return (std::uint32_t)p[0] | ((std::uint32_t)p[1] << 8) | ((std::uint32_t)p[2] << 16) | ((std::uint32_t)p[3] << 24);
+}
+
+// Gera o mempatch do modo PC a partir do ELF PAL (SLES-53481): troca a marca
+// "PLAYSTATION(R)" por "PC" nas mensagens de memory card/salvamento, compactando cada
+// mensagem e preenchendo com 00 até o fim do bloco. Endereços são VA (via PHDR PT_LOAD).
+bool generatePcMempatch(const std::wstring& elfPath, const std::wstring& outPath, std::wstring* error) {
+    std::string elfBytes;
+    std::wstring readErr;
+    if (!readFileBytes(elfPath, elfBytes, &readErr)) {
+        if (error) *error = L"Não foi possível ler o ELF: " + readErr;
+        return false;
+    }
+    const auto* d = reinterpret_cast<const std::uint8_t*>(elfBytes.data());
+    const size_t n = elfBytes.size();
+    if (n < 0x100 || std::memcmp(d, "\x7F" "ELF", 4) != 0 || d[4] != 1 || d[5] != 1) {
+        if (error) *error = L"ELF fora do formato esperado (MIPS32 little-endian).";
+        return false;
+    }
+    const std::uint32_t phoff = rd32le(d + 28);
+    const std::uint16_t phentsize = rd16le(d + 42);
+    const std::uint16_t phnum = rd16le(d + 44);
+    struct Seg { std::uint32_t off, vaddr, filesz; };
+    std::vector<Seg> segs;
+    for (std::uint16_t i = 0; i < phnum; ++i) {
+        const size_t at = (size_t)phoff + (size_t)i * phentsize;
+        if (at + 0x20 > n) break;
+        if (rd32le(d + at) != 1) continue; // PT_LOAD
+        segs.push_back({rd32le(d + at + 4), rd32le(d + at + 8), rd32le(d + at + 16)});
+    }
+    if (segs.empty()) {
+        if (error) *error = L"ELF sem segmentos PT_LOAD.";
+        return false;
+    }
+    auto mapVa = [&](std::uint64_t fileOff, std::uint32_t& va) -> bool {
+        for (const Seg& s : segs) {
+            if (fileOff >= s.off && fileOff < (std::uint64_t)s.off + s.filesz) {
+                va = (std::uint32_t)(s.vaddr + (fileOff - s.off));
+                return true;
+            }
+        }
+        return false;
+    };
+
+    static const std::uint8_t kPat[] = {0x30, 0x4C, 0x41, 0x59, 0x33, 0x54, 0x41, 0x54, 0x49, 0x4F, 0x4E, 0x8E, 0x12};
+    static const std::uint8_t kRep[] = {0x30, 0x23};
+    const size_t kPatLen = sizeof(kPat), kRepLen = sizeof(kRep);
+
+    std::vector<size_t> hits;
+    for (size_t i = 0; i + kPatLen <= n;) {
+        const void* p = std::memchr(d + i, kPat[0], n - i - kPatLen + 1);
+        if (!p) break;
+        const size_t at = (const std::uint8_t*)p - d;
+        if (std::memcmp(d + at, kPat, kPatLen) == 0) {
+            hits.push_back(at);
+            i = at + kPatLen;
+        } else {
+            i = at + 1;
+        }
+    }
+    if (hits.empty()) {
+        if (error) *error = L"Marca PlayStation não encontrada no ELF (jogo inesperado?).";
+        return false;
+    }
+    // Região das mensagens de memory card/save (mesmo layout do PAL SLES-53481).
+    const size_t kRegionStart = 0x68ea00;
+    if (kRegionStart >= n || hits.front() < kRegionStart) {
+        if (error) *error = L"Região de mensagens fora do esperado no ELF.";
+        return false;
+    }
+    size_t regionEnd = n;
+    for (size_t i = hits.back(); i + 1 < n; ++i) {
+        if (d[i] == 0 && d[i + 1] == 0) { regionEnd = i; break; }
+    }
+    if (regionEnd <= hits.back()) {
+        if (error) *error = L"Não foi possível delimitar a região de mensagens no ELF.";
+        return false;
+    }
+
+    std::wstring text;
+    text += L"# BulletsRecomp: mensagens de memory card sem a marca PlayStation (PlayStation(R)2 -> PC)\n";
+    text += L"# <VA hex> <bytes hex> (compacta cada mensagem no mesmo inicio, terminador ff ff preservado)\n";
+    int changed = 0;
+    auto emitBlock = [&](size_t a, size_t b) {
+        const size_t len = b - a;
+        if (len == 0) return;
+        std::vector<std::uint8_t> nb(d + a, d + b);
+        bool any = false;
+        for (size_t i = 0; i + kPatLen <= nb.size();) {
+            if (std::memcmp(nb.data() + i, kPat, kPatLen) == 0) {
+                // substitui e compacta o restante do bloco
+                nb.erase(nb.begin() + i, nb.begin() + i + kPatLen);
+                nb.insert(nb.begin() + i, kRep, kRep + kRepLen);
+                any = true;
+            } else {
+                ++i;
+            }
+        }
+        if (!any) return;
+        if (nb.size() < len) nb.resize(len, 0);
+        size_t diff = 0;
+        while (diff < len && diff < nb.size() && nb[diff] == d[a + diff]) ++diff;
+        if (diff >= len) return;
+        std::uint32_t va = 0;
+        if (!mapVa(a + diff, va)) return;
+        ++changed;
+        wchar_t head[16];
+        swprintf(head, 16, L"%08X ", (unsigned)va);
+        text += head;
+        for (size_t i = diff; i < nb.size(); ++i) {
+            if (i > diff) text += L' ';
+            wchar_t hb[4];
+            swprintf(hb, 4, L"%02X", (unsigned)nb[i]);
+            text += hb;
+        }
+        text += L'\n';
+    };
+    size_t pos = kRegionStart;
+    for (size_t i = kRegionStart; i + 1 < regionEnd;) {
+        if (d[i] == 0 && d[i + 1] == 0) {
+            size_t runEnd = i + 2;
+            while (runEnd < regionEnd && d[runEnd] == 0) ++runEnd;
+            if (i > pos) emitBlock(pos, i);
+            pos = runEnd;
+            i = runEnd;
+        } else {
+            ++i;
+        }
+    }
+    if (pos < regionEnd) emitBlock(pos, regionEnd);
+
+    if (changed == 0) {
+        if (error) *error = L"Nenhuma mensagem com a marca PlayStation foi alterada.";
+        return false;
+    }
+    std::wstring dir = parentDir(outPath);
+    if (!dir.empty()) ensureDir(dir);
+    if (!writeFileText(outPath, text, error, false)) return false;
+    return true;
+}
+
+// Copia o pack de botões Xbox (PNGs próprios, desenhados por scripts\make-xbox-pack.ps1)
+// de pack\xbox para saves\texpack. Nada do jogo é redistribuído.
+bool syncXboxPack(const Paths& paths, std::wstring* error) {
+    if (!dirExists(paths.packSourceDir)) {
+        if (error) *error = L"Pack de botões Xbox ausente em: " + paths.packSourceDir;
+        return false;
+    }
+    ensureDir(paths.texpackDir);
+    std::error_code ec;
+    int copied = 0;
+    for (const auto& entry : fs::directory_iterator(fs::path(paths.packSourceDir), ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file()) continue;
+        const std::wstring name = entry.path().filename().wstring();
+        if (toLower(name.size() >= 4 ? name.substr(name.size() - 4) : name) != L".png") continue;
+        const std::wstring src = joinPath(paths.packSourceDir, name);
+        const std::wstring dst = joinPath(paths.texpackDir, name);
+        // mantém o pack sincronizado com a versão do launcher
+        if (!fileExists(dst) || fs::file_size(fs::path(src), ec) != fs::file_size(fs::path(dst), ec)) {
+            if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) ++copied;
+        }
+    }
+    if (copied == 0 && !dirExists(paths.texpackDir)) {
+        if (error) *error = L"Não foi possível preparar saves\\texpack.";
+        return false;
+    }
+    return true;
+}
+
+// ===========================================================================
+// Música do launcher: streams VDS (ADPCM PS2) da ISO -> índice + WAV
+// ===========================================================================
+static bool fileStamp(const std::wstring& path, std::uint64_t& size, std::uint64_t& mtime) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return false;
+    size = ((std::uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    mtime = ((std::uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+
+static std::wstring isoKey(const std::wstring& isoPath) {
+    wchar_t full[MAX_PATH * 4];
+    DWORD n = GetFullPathNameW(isoPath.c_str(), (DWORD)std::size(full), full, nullptr);
+    std::wstring s = (n > 0 && n < std::size(full)) ? std::wstring(full, n) : isoPath;
+    return toLower(s);
+}
+
+static bool scanVdsStreams(const std::wstring& isoPath, std::vector<MusicStream>& out, std::wstring* error) {
+    out.clear();
+    FILE* f = _wfopen(isoPath.c_str(), L"rb");
+    if (!f) {
+        if (error) *error = L"Não foi possível abrir a ISO para localizar a música.";
+        return false;
+    }
+    _fseeki64(f, 0, SEEK_END);
+    const std::uint64_t fileSize = (std::uint64_t)_ftelli64(f);
+    _fseeki64(f, 0, SEEK_SET);
+    const size_t kChunk = 8u << 20; // 8 MB
+    const size_t kOverlap = 0x40;
+    std::vector<std::uint8_t> buf(kChunk + kOverlap);
+    std::uint64_t pos = 0;
+    bool ok = true;
+    while (pos < fileSize && ok) {
+        const size_t want = (size_t)std::min<std::uint64_t>(kChunk + kOverlap, fileSize - pos);
+        _fseeki64(f, (std::int64_t)pos, SEEK_SET);
+        const size_t got = std::fread(buf.data(), 1, want, f);
+        if (got < 24) break;
+        const size_t scanLimit = (pos + got >= fileSize) ? got : (got > kOverlap ? got - kOverlap : 0);
+        for (size_t i = 0; i + 24 <= got && i < scanLimit;) {
+            const uint8_t* p = (const uint8_t*)std::memchr(buf.data() + i, 'V', std::min(got - i, scanLimit - i + 3));
+            if (!p) break;
+            const size_t at = (size_t)(p - buf.data());
+            if (at + 24 > got) { i = at + 1; continue; }
+            const std::uint8_t* h = buf.data() + at;
+            if (std::memcmp(h, "VDS ", 4) == 0) {
+                const std::uint32_t size = rd32le(h + 4);
+                const std::uint32_t hdr = rd32le(h + 8);
+                const std::uint32_t rate = rd32le(h + 12);
+                const std::uint32_t ch = rd32le(h + 16);
+                const std::uint32_t blk = rd32le(h + 20);
+                const std::uint64_t off = pos + at;
+                if (size >= 0x1000 && size <= 0x4000000 && hdr == 0x10 && rate >= 8000 && rate <= 96000 && ch == 2 && blk == 0x400 &&
+                    off + size <= fileSize && (out.empty() || off >= out.back().offset + out.back().size)) {
+                    MusicStream ms;
+                    ms.offset = off; ms.size = size; ms.rate = rate; ms.channels = ch;
+                    out.push_back(ms);
+                    i = at + 4;
+                    continue;
+                }
+            }
+            i = at + 1;
+        }
+        if (pos + got >= fileSize) break;
+        pos += got - kOverlap;
+    }
+    std::fclose(f);
+    if (out.empty()) {
+        if (error) *error = L"Nenhum stream de música VDS encontrado na ISO.";
+        return false;
+    }
+    return true;
+}
+
+bool loadMusicIndex(const Paths& paths, const std::wstring& isoPath, std::vector<MusicStream>& out, std::wstring* error) {
+    out.clear();
+    std::uint64_t size = 0, mtime = 0;
+    if (!fileStamp(isoPath, size, mtime)) {
+        if (error) *error = L"ISO não encontrada para extrair a música.";
+        return false;
+    }
+    const std::wstring key = isoKey(isoPath);
+    // tenta o índice em cache
+    std::wstring txt;
+    if (readFileText(paths.musicIndexPath, txt, nullptr)) {
+        if (!txt.empty() && txt[0] == 0xFEFF) txt.erase(0, 1);
+        std::wstring isoLine, sizeLine, mtimeLine, countLine;
+        std::vector<MusicStream> cached;
+        size_t p = 0;
+        while (p <= txt.size()) {
+            size_t nl = txt.find(L'\n', p);
+            std::wstring line = trim(txt.substr(p, nl == std::wstring::npos ? std::wstring::npos : nl - p));
+            if (nl == std::wstring::npos) p = txt.size() + 1; else p = nl + 1;
+            if (line.empty() || line[0] == L'#') continue;
+            size_t eq = line.find(L'=');
+            if (eq != std::wstring::npos) {
+                std::wstring k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
+                if (k == L"iso") isoLine = v;
+                else if (k == L"size") sizeLine = v;
+                else if (k == L"mtime") mtimeLine = v;
+                else if (k == L"count") countLine = v;
+                continue;
+            }
+            unsigned long long off = 0, sz = 0, rate = 0, ch = 0;
+            if (swscanf(line.c_str(), L"%llu %llu %llu %llu", &off, &sz, &rate, &ch) == 4) {
+                MusicStream ms; ms.offset = off; ms.size = (std::uint32_t)sz; ms.rate = (std::uint32_t)rate; ms.channels = (std::uint32_t)ch;
+                cached.push_back(ms);
+            }
+        }
+        if (!cached.empty() && isoLine == key && sizeLine == std::to_wstring(size) && mtimeLine == std::to_wstring(mtime)) {
+            out = std::move(cached);
+            return true;
+        }
+    }
+    // escaneia a ISO (primeira vez ou ISO alterada)
+    std::wstring scanErr;
+    if (!scanVdsStreams(isoPath, out, &scanErr)) {
+        if (error) *error = scanErr;
+        return false;
+    }
+    ensureDir(paths.musicDir);
+    std::wstring idx;
+    idx += L"# BulletsRecomp: indice de musicas VDS da ISO do usuario (gerado automaticamente)\r\n";
+    idx += L"iso=" + key + L"\r\n";
+    idx += L"size=" + std::to_wstring(size) + L"\r\n";
+    idx += L"mtime=" + std::to_wstring(mtime) + L"\r\n";
+    idx += L"count=" + std::to_wstring(out.size()) + L"\r\n";
+    for (const MusicStream& m : out) {
+        idx += std::to_wstring(m.offset) + L" " + std::to_wstring(m.size) + L" " + std::to_wstring(m.rate) + L" " + std::to_wstring(m.channels) + L"\r\n";
+    }
+    writeFileText(paths.musicIndexPath, idx, nullptr, false);
+    return true;
+}
+
+namespace {
+struct AdpcmDec {
+    int h1 = 0, h2 = 0;
+    // Coeficientes do ADPCM do SPU2 (PS2): 60/64, 115/64, 98/64, 122/64 e -52/64, -55/64, -60/64.
+    static constexpr double kC1[5] = {0.0, 0.9375, 1.796875, 1.53125, 1.90625};
+    static constexpr double kC2[5] = {0.0, 0.0, -0.8125, -0.859375, -0.9375};
+    void decodeBlock(const std::uint8_t* b, std::int16_t*& out) {
+        const int shift = b[0] & 0x0F;
+        int filt = (b[0] >> 4) & 0x0F;
+        if (filt > 4) filt = 4;
+        const double c1 = kC1[filt], c2 = kC2[filt];
+        for (int i = 2; i < 16; ++i) {
+            const int byte = b[i];
+            for (int k = 0; k < 2; ++k) {
+                int nib = k == 0 ? (byte & 0x0F) : (byte >> 4);
+                int s = nib >= 8 ? nib - 16 : nib;
+                std::int64_t v;
+                if (shift > 12) {
+                    v = ((std::int64_t)s * 4096) << (shift - 12);
+                } else {
+                    v = ((std::int64_t)s * 4096) >> (12 - shift);
+                }
+                v += (std::int64_t)(c1 * h1) + (std::int64_t)(c2 * h2);
+                if (v > 32767) v = 32767;
+                else if (v < -32768) v = -32768;
+                h2 = h1;
+                h1 = (int)v;
+                *out++ = (std::int16_t)v;
+            }
+        }
+    }
+};
+} // namespace
+
+bool prepareMusicCache(const Paths& paths, std::wstring* error) {
+    if (paths.musicDir.empty()) return false;
+    const std::wstring stampPath = joinPath(paths.musicDir, L"decoder.txt");
+    const std::wstring want = std::to_wstring(kMusicDecoderVersion);
+    std::wstring txt;
+    if (readFileText(stampPath, txt, nullptr)) {
+        if (!txt.empty() && txt[0] == 0xFEFF) txt.erase(0, 1);
+        if (trim(txt) == want) return true;
+    }
+    // Decodificador mudou (ex.: correção dos coeficientes ADPCM do filtro 4): os WAVs em cache
+    // foram gerados com o decodificador antigo e precisam ser refeitos.
+    if (!ensureDir(paths.musicDir)) {
+        if (error) *error = L"Não foi possível preparar a pasta de música.";
+        return false;
+    }
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(joinPath(paths.musicDir, L"track_*.wav").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                DeleteFileW(joinPath(paths.musicDir, fd.cFileName).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (!writeFileText(stampPath, want + L"\r\n", nullptr, false)) {
+        if (error) *error = L"Não foi possível atualizar o marcador do cache de música.";
+        return false;
+    }
+    return true;
+}
+
+bool extractMusicTrack(const std::wstring& isoPath, const MusicStream& stream, const std::wstring& wavPath, std::wstring* error) {
+    FILE* f = _wfopen(isoPath.c_str(), L"rb");
+    if (!f) {
+        if (error) *error = L"Não foi possível abrir a ISO.";
+        return false;
+    }
+    _fseeki64(f, 0, SEEK_END);
+    const std::uint64_t fileSize = (std::uint64_t)_ftelli64(f);
+    if (stream.offset >= fileSize || stream.size < 0x800 || stream.offset + stream.size > fileSize) {
+        std::fclose(f);
+        if (error) *error = L"Stream de música fora dos limites da ISO.";
+        return false;
+    }
+    _fseeki64(f, (std::int64_t)stream.offset, SEEK_SET);
+    std::vector<std::uint8_t> data(stream.size);
+    const size_t got = std::fread(data.data(), 1, data.size(), f);
+    std::fclose(f);
+    if (got < 0x800 || std::memcmp(data.data(), "VDS ", 4) != 0) {
+        if (error) *error = L"Stream VDS inválido na ISO.";
+        return false;
+    }
+    std::uint32_t rate = rd32le(data.data() + 0x0C);
+    std::uint32_t channels = rd32le(data.data() + 0x10);
+    if (rate < 8000 || rate > 96000) rate = stream.rate ? stream.rate : 48000;
+    if (channels != 1 && channels != 2) channels = 2;
+    const size_t body = 0x800;
+    const size_t end = got;
+    const size_t nblocks = end > body ? (end - body) / 16 : 0;
+    const size_t perCh = channels == 2 ? (nblocks / 2) * 28 : nblocks * 28;
+
+    std::vector<std::int16_t> left(perCh), right(channels == 2 ? perCh : 0);
+    if (channels == 2) {
+        AdpcmDec dec;
+        std::int16_t* out = left.data();
+        for (size_t i = 0; i + 1 < nblocks; i += 2) dec.decodeBlock(data.data() + body + i * 16, out);
+        dec = AdpcmDec();
+        out = right.data();
+        for (size_t i = 1; i < nblocks; i += 2) dec.decodeBlock(data.data() + body + i * 16, out);
+    } else {
+        AdpcmDec dec;
+        std::int16_t* out = left.data();
+        for (size_t i = 0; i < nblocks; ++i) dec.decodeBlock(data.data() + body + i * 16, out);
+    }
+
+    std::wstring dir = parentDir(wavPath);
+    if (!dir.empty()) ensureDir(dir);
+    FILE* w = _wfopen(wavPath.c_str(), L"wb");
+    if (!w) {
+        if (error) *error = L"Não foi possível gravar o WAV: " + wavPath;
+        return false;
+    }
+    const std::uint32_t frames = (std::uint32_t)perCh;
+    const std::uint32_t dataBytes = frames * channels * 2;
+    auto w32 = [&](std::uint32_t v) { std::uint8_t b[4] = {(std::uint8_t)v, (std::uint8_t)(v >> 8), (std::uint8_t)(v >> 16), (std::uint8_t)(v >> 24)}; std::fwrite(b, 1, 4, w); };
+    auto w16 = [&](std::uint16_t v) { std::uint8_t b[2] = {(std::uint8_t)v, (std::uint8_t)(v >> 8)}; std::fwrite(b, 1, 2, w); };
+    std::fwrite("RIFF", 1, 4, w); w32(36 + dataBytes); std::fwrite("WAVE", 1, 4, w);
+    std::fwrite("fmt ", 1, 4, w); w32(16); w16(1); w16((std::uint16_t)channels); w32(rate); w32(rate * channels * 2); w16((std::uint16_t)(channels * 2)); w16(16);
+    std::fwrite("data", 1, 4, w); w32(dataBytes);
+    if (channels == 2) {
+        std::vector<std::int16_t> inter(perCh * 2);
+        for (size_t i = 0; i < perCh; ++i) { inter[i * 2] = left[i]; inter[i * 2 + 1] = right[i]; }
+        std::fwrite(inter.data(), 2, inter.size(), w);
+    } else {
+        std::fwrite(left.data(), 2, left.size(), w);
+    }
+    const bool ok = std::ferror(w) == 0;
+    std::fclose(w);
+    if (!ok) {
+        if (error) *error = L"Falha ao gravar o WAV.";
+        return false;
+    }
+    return true;
+}
+
+std::wstring musicTrackTitle(int track) {
+    // Identificação por comparação dos envelopes de ataque/energia dos streams VDS da ISO PAL
+    // com as prévias oficiais do álbum "Moonlit Shadow (10.000 Bullets) Original Soundtrack".
+    // Só entra aqui o que teve correspondência inequívoca (melhor candidato isolado).
+    if (track == 2) return L"Junk! Junk! Junk!";
+    return std::wstring();
+}
+
+// ===========================================================================
+// Atualizações pelo GitHub (WinHTTP + API de releases)
+// ===========================================================================
+int compareVersions(const std::wstring& aIn, const std::wstring& bIn) {
+    auto parse = [](const std::wstring& in) {
+        std::wstring s = trim(in);
+        if (!s.empty() && (s[0] == L'v' || s[0] == L'V')) s.erase(0, 1);
+        std::vector<int> v;
+        int cur = 0; bool any = false;
+        for (wchar_t ch : s) {
+            if (ch >= L'0' && ch <= L'9') { cur = cur * 10 + (int)(ch - L'0'); any = true; }
+            else if (ch == L'.') { v.push_back(any ? cur : 0); cur = 0; any = false; }
+            else break;
+        }
+        if (any) v.push_back(cur);
+        while (v.size() < 3) v.push_back(0);
+        return v;
+    };
+    const auto va = parse(aIn), vb = parse(bIn);
+    const size_t n = std::max(va.size(), vb.size());
+    for (size_t i = 0; i < n; ++i) {
+        const int x = i < va.size() ? va[i] : 0, y = i < vb.size() ? vb[i] : 0;
+        if (x != y) return x > y ? 1 : -1;
+    }
+    return 0;
+}
+
+static bool jsonStringAfter(const std::string& body, const std::string& key, size_t from, std::string& out) {
+    const std::string pat = "\"" + key + "\"";
+    size_t p = body.find(pat, from);
+    if (p == std::string::npos) return false;
+    p = body.find(':', p + pat.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < body.size() && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n')) ++p;
+    if (p >= body.size() || body[p] != '"') return false;
+    ++p;
+    std::string r;
+    while (p < body.size() && body[p] != '"') {
+        if (body[p] == '\\' && p + 1 < body.size()) {
+            ++p;
+            char c = body[p];
+            if (c == 'n') r += '\n';
+            else if (c == 't') r += '\t';
+            else if (c == 'r') r += '\r';
+            else if (c == 'u' && p + 4 < body.size()) {
+                // apenas escapes básicos; suficientes para tags/URLs
+                p += 4;
+            } else r += c;
+        } else {
+            r += body[p];
+        }
+        ++p;
+    }
+    out = r;
+    return true;
+}
+
+UpdateInfo checkGithubUpdate(const std::wstring& repo) {
+    UpdateInfo info;
+    info.currentVersion = kLauncherVersion;
+    HINTERNET ses = WinHttpOpen(L"BulletsRecomp-Launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) { info.error = L"Não foi possível iniciar o WinHTTP."; return info; }
+    WinHttpSetTimeouts(ses, 5000, 5000, 8000, 8000);
+    UpdateInfo result;
+    result.currentVersion = kLauncherVersion;
+    HINTERNET con = WinHttpConnect(ses, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!con) { WinHttpCloseHandle(ses); result.error = L"Falha ao conectar em api.github.com."; return result; }
+    // Lista as releases (mais recentes primeiro). A rota /releases/latest ignora pré-releases,
+    // e as nossas versões beta são publicadas como pré-release.
+    const std::wstring path = L"/repos/" + repo + L"/releases?per_page=10";
+    HINTERNET req = WinHttpOpenRequest(con, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!req) {
+        WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+        result.error = L"Falha ao montar a consulta de atualização.";
+        return result;
+    }
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    const wchar_t* headers = L"Accept: application/vnd.github+json\r\nUser-Agent: BulletsRecomp-Launcher\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+    BOOL ok = WinHttpSendRequest(req, headers, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (ok) ok = WinHttpReceiveResponse(req, nullptr);
+    DWORD status = 0, statusSize = sizeof(status);
+    if (ok) WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    std::string body;
+    if (ok && status == 200) {
+        for (;;) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
+            std::string chunk(avail, '\0');
+            DWORD got = 0;
+            if (!WinHttpReadData(req, chunk.data(), avail, &got) || got == 0) break;
+            body.append(chunk.data(), got);
+            if (body.size() > (1u << 20)) break;
+        }
+    }
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    if (!ok) { result.error = L"Sem conexão com o GitHub."; return result; }
+    if (status == 404) { result.error = L"Nenhuma release publicada no GitHub ainda."; return result; }
+    if (status != 200) { result.error = L"GitHub respondeu HTTP " + std::to_wstring(status) + L"."; return result; }
+    std::string tag, url, zip;
+    {
+        size_t searchFrom = 0;
+        while (true) {
+            std::string cand;
+            if (!jsonStringAfter(body, "tag_name", searchFrom, cand)) break;
+            const size_t tagKey = body.find("\"tag_name\"", searchFrom);
+            const size_t nextTagKey = body.find("\"tag_name\"", tagKey + 1);
+            const size_t objEnd = nextTagKey == std::string::npos ? body.size() : nextTagKey;
+            // O campo "url" (primeiro de cada release) marca o início do objeto no JSON.
+            size_t objStart = body.rfind("\"url\":", tagKey);
+            if (objStart == std::string::npos) objStart = searchFrom;
+            const size_t draftPos = body.find("\"draft\": true", objStart);
+            const bool isDraft = draftPos != std::string::npos && draftPos < objEnd;
+            if (!isDraft) {
+                tag = cand;
+                jsonStringAfter(body, "html_url", tagKey, url);
+                size_t at = objStart;
+                std::string u;
+                while (at < objEnd && jsonStringAfter(body, "browser_download_url", at, u)) {
+                    std::string low = u;
+                    for (char& c : low) c = (char)tolower((unsigned char)c);
+                    if (low.size() >= 4 && low.substr(low.size() - 4) == ".zip") { zip = u; break; }
+                    const size_t next = body.find("\"browser_download_url\"", at + 1);
+                    if (next == std::string::npos || next >= objEnd) break;
+                    at = next;
+                }
+                break;
+            }
+            searchFrom = objEnd;
+        }
+    }
+    if (tag.empty()) { result.error = L"Nenhuma release publicada no GitHub ainda."; return result; }
+    auto toWide = [](const std::string& s) {
+        if (s.empty()) return std::wstring();
+        int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+        std::wstring w((size_t)std::max(n, 0), L'\0');
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+        return w;
+    };
+    result.ok = true;
+    result.latestTag = toWide(tag);
+    result.releaseUrl = toWide(url);
+    result.zipUrl = toWide(zip);
+    result.updateAvailable = compareVersions(result.latestTag, kLauncherVersion) > 0;
+    return result;
 }
 
 // ===========================================================================
@@ -697,12 +1354,17 @@ Paths resolvePaths(const std::wstring& exePath, const std::wstring& configPath, 
     p.scriptsDir = joinPath(p.rootDir, L"scripts");
     p.savesDir = joinPath(p.rootDir, L"saves");
     p.logsDir = joinPath(p.savesDir, L"logs");
+    p.musicDir = joinPath(p.savesDir, L"music");
     p.gameName = cfg.name;
     p.gameDir = joinPath(joinPath(p.backendDir, L"games"), p.gameName);
     p.runnerExe = joinPath(joinPath(joinPath(p.backendDir, L"build"), L"native-" + p.gameName), L"ps2run.exe");
     p.configPath = configPath.empty() ? joinPath(p.rootDir, L"launcher.ini") : configPath;
     p.keysIniPath = joinPath(p.savesDir, L"keys.ini");
     p.memcardPath = joinPath(p.savesDir, L"memcard.ps2");
+    p.mempatchPath = joinPath(p.savesDir, L"mempatch_pc.txt");
+    p.texpackDir = joinPath(p.savesDir, L"texpack");
+    p.packSourceDir = joinPath(joinPath(p.rootDir, L"pack"), L"xbox");
+    p.musicIndexPath = joinPath(p.musicDir, L"index.txt");
     p.buildScript = joinPath(p.scriptsDir, L"build-game.ps1");
     p.compilerExe = joinPath(joinPath(joinPath(joinPath(joinPath(p.backendDir, L"tools"), L"portable"), L"llvm-mingw"), L"bin"), L"clang++.exe");
     return p;
@@ -787,6 +1449,22 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
     plan.args = a;
 
     plan.env.emplace_back(L"PS2_WINDOW_TITLE", L"10.000 Bullets");
+    // valores vazios removem a variável do ambiente do processo filho (evita vazamento de testes)
+    plan.env.emplace_back(L"PS2_CD_FAST", cfg.fastLoad ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_TITLE_CLEAN", cfg.pcMode ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_TEX_DUMP", L"");
+    if (cfg.pcMode && !paths.mempatchPath.empty() && fileExists(paths.mempatchPath))
+        plan.env.emplace_back(L"PS2_MEMPATCH", paths.mempatchPath);
+    else
+        plan.env.emplace_back(L"PS2_MEMPATCH", L"");
+    if (cfg.xboxButtons && dirExists(paths.texpackDir))
+        plan.env.emplace_back(L"PS2_TEX_PACK", paths.texpackDir);
+    else
+        plan.env.emplace_back(L"PS2_TEX_PACK", L"");
+    if (cfg.skillPoints > 0)
+        plan.env.emplace_back(L"PS2_SKILL_POINTS", std::to_wstring(cfg.skillPoints));
+    else
+        plan.env.emplace_back(L"PS2_SKILL_POINTS", L"");
     if (cfg.presentMode == L"fifo" || cfg.presentMode == L"mailbox" || cfg.presentMode == L"immediate")
         plan.env.emplace_back(L"PS2_PRESENT_MODE", cfg.presentMode);
     int ee = std::clamp(cfg.eeSpeed, 100, 400);

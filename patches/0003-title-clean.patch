@@ -1,0 +1,16 @@
+diff --git a/host/window.cpp b/host/window.cpp
+index 9aebbd7..17fd810 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -223,6 +223,11 @@ bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (t
+ std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
+ 
+ void refresh_title() {
++    // PS2_TITLE_CLEAN=1 (the PC launcher): the window is titled with the game's name alone, with no speed line, notices or key hint.
++    if (const char *clean = std::getenv("PS2_TITLE_CLEAN"); clean && *clean && std::strcmp(clean, "0") != 0) {
++        SDL_SetWindowTitle(g_window, g_game_title.empty() ? "10.000 Bullets" : g_game_title.c_str());
++        return;
++    }
+     std::string title = g_speed_title;
+     if (!g_notice_text.empty()) title = g_notice_text + "   |   " + title;
+     if (!g_game_title.empty()) title = g_game_title + "   |   " + title;

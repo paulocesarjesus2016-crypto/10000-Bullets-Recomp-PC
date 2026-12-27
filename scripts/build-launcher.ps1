@@ -87,7 +87,7 @@ $out = if ($Output) { [System.IO.Path]::GetFullPath($Output) } else { Join-Path 
 $outDir = Split-Path -Parent $out
 if ($outDir -and -not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
 Write-Host "[launcher] link -> $out"
-$linkArgs = @('-mwindows', '-municode', '-B', $build, '-static', '-static-libgcc', '-static-libstdc++', '-o', $out) + $objects + @('-lcomctl32', '-lcomdlg32', '-lshell32', '-lole32', '-luser32', '-lgdi32', '-ladvapi32')
+$linkArgs = @('-mwindows', '-municode', '-B', $build, '-static', '-static-libgcc', '-static-libstdc++', '-o', $out) + $objects + @('-lcomctl32', '-lcomdlg32', '-lshell32', '-lole32', '-luser32', '-lgdi32', '-ladvapi32', '-lgdiplus', '-lwinmm', '-lwinhttp')
 $code = Invoke-Tool -Exe $cxx -Arguments $linkArgs
 if ($code -ne 0) { throw "Falha ao linkar o launcher (exit=$code)" }
 

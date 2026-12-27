@@ -49,6 +49,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $backend 'scripts\portable.ps1'))) {
     Write-Host '[setup] backend baixado.'
 }
 
+# Patches do BulletsRecomp (mempatch PC + pontos de habilidade, carregamento rapido, titulo limpo, dump e pack de texturas).
+$applyScript = Join-Path $PSScriptRoot 'apply-patches.ps1'
+if (Test-Path -LiteralPath $applyScript) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $applyScript -Backend $backend
+    if ($LASTEXITCODE -ne 0) { throw "apply-patches.ps1 falhou (exit $LASTEXITCODE)" }
+}
+
 $portable = Join-Path $backend 'tools\portable'
 if (-not (Test-Path (Join-Path $portable 'llvm-mingw\bin\clang++.exe'))) {
     Write-Host '[setup] baixando toolchain portatil (llvm-mingw, cmake, ninja, python, mingit, busybox)...'

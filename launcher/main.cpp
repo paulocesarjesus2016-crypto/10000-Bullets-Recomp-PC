@@ -1,4 +1,9 @@
-// BulletsRecomp - janela do launcher (Win32/C++).
+// BulletsRecomp - launcher nativo do port de PC de 10.000 Bullets (Win32 + GDI+, C++20).
+// Visual "PC Recompilation" (aço escuro + vermelho): barra de título própria (minimizar/maximizar/
+// fechar), cabeçalho com logotipo/selo, última jogada, estado da versão e botão JOGAR vermelho,
+// arte original à esquerda com título sobreposto, cartões de otimizações/extras/updates à direita
+// com molduras metálicas chanfradas, barra de atividade e rodapé de badges. Música extraída da ISO
+// do usuário (faixa padrão: "Junk! Junk! Junk!"), atualizações pelo GitHub e geração do modo PC.
 #include "core.hpp"
 
 #ifndef NOMINMAX
@@ -8,124 +13,150 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <commctrl.h>
+#include <windowsx.h>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <mmsystem.h>
 
 #include <algorithm>
 #include <atomic>
-#include <cstdlib>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <cwchar>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
 
-#ifndef PBS_MARQUEE
-#define PBS_MARQUEE 0x08
-#endif
-#ifndef PBM_SETMARQUEE
-#define PBM_SETMARQUEE (WM_USER + 10)
-#endif
-
 namespace {
 
 using namespace br;
+namespace gd = Gdiplus;
 
 // ---------------------------------------------------------------------------
-// IDs dos controles
+// Recursos, constantes e identificadores
 // ---------------------------------------------------------------------------
 enum : int {
     IDI_APP_ICON = 101,
-
-    IDC_TABS = 100, IDC_TITLE, IDC_SUBTITLE,
-
-    // Aba Início
-    IDC_LBL_ISO = 1000, IDC_ISO_EDIT, IDC_ISO_BROWSE, IDC_ISO_DETECT, IDC_ISO_STATUS, IDC_RUNNER_STATUS,
-    IDC_BTN_PLAY, IDC_BTN_BUILD, IDC_BTN_CANCEL, IDC_PROGRESS, IDC_STATUS_HOME, IDC_LBL_ACTIVITY, IDC_LOG_HOME,
-
-    // Aba Configurações
-    IDC_CFG_GRP_VIDEO = 2000, IDC_CFG_LBL_RENDERER, IDC_CFG_RENDERER, IDC_CFG_LBL_SCALE, IDC_CFG_SCALE,
-    IDC_CFG_LBL_LOOK, IDC_CFG_LOOK, IDC_CFG_LBL_SHARP2D, IDC_CFG_SHARP2D, IDC_CFG_LBL_DEINT, IDC_CFG_DEINT,
-    IDC_CFG_LBL_PRESENT, IDC_CFG_PRESENT, IDC_CFG_FULLSCREEN, IDC_CFG_WIDESCREEN,
-    IDC_CFG_GRP_AUDIO, IDC_CFG_LBL_VOLUME, IDC_CFG_VOLUME, IDC_CFG_VOLUME_LBL, IDC_CFG_MUTE, IDC_CFG_MUTE_BG,
-    IDC_CFG_GRP_ADV, IDC_CFG_LBL_RUNAHEAD, IDC_CFG_RUNAHEAD, IDC_CFG_LBL_EESPEED, IDC_CFG_EESPEED, IDC_CFG_LBL_LANG, IDC_CFG_LANG,
-    IDC_CFG_GRP_FILES, IDC_CFG_SAVE, IDC_CFG_OPEN_KEYS, IDC_CFG_RESET, IDC_CFG_HINT, IDC_CFG_CONFIRM,
-
-    // Aba Logs
-    IDC_LOGS_LABEL = 3000, IDC_LOGS_EDIT, IDC_LOGS_OPEN_DIR, IDC_LOGS_OPEN_GAME, IDC_LOGS_CLEAR,
-
-    // Aba Sobre
-    IDC_ABOUT_EDIT = 4000,
+    IDR_HERO = 102,
 };
 
 constexpr UINT WM_APP_LOG = WM_APP + 1;
 constexpr UINT WM_APP_BUILD_DONE = WM_APP + 2;
 constexpr UINT WM_APP_GAME_DONE = WM_APP + 3;
+constexpr UINT WM_APP_MUSIC = WM_APP + 4;
+constexpr UINT WM_APP_UPDATE = WM_APP + 5;
+constexpr UINT_PTR TIMER_ANIM = 1;
 
-struct Option {
-    const wchar_t* label;
-    const wchar_t* value;
+// Geometria lógica (tudo é desenhado em unidades lógicas 1240x860 e escalado por DPI/área útil)
+constexpr float kW = 1240.0f;
+constexpr float kH = 860.0f;
+constexpr float kTitleH = 36.0f;
+constexpr float kHeaderY = kTitleH;          // 36
+constexpr float kHeaderH = 82.0f;            // até 118
+constexpr float kHeroX = 24.0f, kHeroY = 128.0f, kHeroW = 540.0f, kHeroH = 634.0f; // até 762
+constexpr float kPanelX = 580.0f, kPanelR = 1216.0f, kPanelW = kPanelR - kPanelX;
+constexpr float kInnerL = 596.0f, kInnerR = 1200.0f;
+constexpr float kColW = 295.0f, kCol2X = 905.0f;
+constexpr float kCard1Y = 128.0f, kCard1H = 282.0f;   // 128..410
+constexpr float kCard2Y = 418.0f, kCard2H = 98.0f;    // 418..516
+constexpr float kCard3Y = 524.0f, kCard3H = 238.0f;   // 524..762
+constexpr float kCardHeadH = 30.0f;
+constexpr float kFooterActY = 770.0f, kFooterActH = 36.0f;
+constexpr float kFooterBadgeY = 812.0f, kFooterBadgeH = 34.0f;
+constexpr float kPlayX = 1010.0f, kBtnY = 46.0f, kBtnH = 58.0f;
+constexpr float kPlayW = 206.0f, kBuildX = 842.0f, kBuildW = 156.0f;
+
+enum Act : int {
+    ACT_NONE = 0,
+    ACT_CLOSE, ACT_MINIMIZE, ACT_MAXIMIZE,
+    ACT_BROWSE_ISO, ACT_DETECT_ISO,
+    ACT_TOGGLE_FAST, ACT_TOGGLE_PC, ACT_TOGGLE_XBOX,
+    ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL,
+    ACT_TOGGLE_MUSIC, ACT_TRACK_PREV, ACT_TRACK_NEXT,
+    ACT_TOGGLE_AUTO_UPDATE, ACT_CHECK_UPDATE, ACT_OPEN_REPO, ACT_OPEN_REPO_BADGE,
+    ACT_PLAY, ACT_BUILD, ACT_CANCEL_BUILD, ACT_OPEN_LOGS,
+    ACT_COMBO_BASE = 200,   // + ComboId
 };
-template <std::size_t N>
-constexpr int countOf(const Option (&)[N]) { return (int)N; }
 
-const Option kRenderers[] = {
+enum ComboId : int {
+    CB_RENDERER = 0, CB_SCALE, CB_LOOK, CB_SHARP2D, CB_PRESENT, CB_DEINT, CB_SKILL, CB_COUNT
+};
+
+struct Opt {
+    std::wstring label;
+    std::wstring value;
+};
+
+const Opt kRenderers[] = {
+    {L"Acelerado (Direct3D 12)", L"pcsx2"},
     {L"Clássico (renderer próprio)", L"classic"},
-    {L"PCSX2 GS (mais preciso)", L"pcsx2"},
 };
-const Option kLooks[] = {
+const Opt kLooks[] = {
+    {L"Sharp + bordas suaves", L"sharp_edges"},
+    {L"Sharp (nítido)", L"sharp"},
     {L"Crisp (pixel puro)", L"crisp"},
     {L"Crisp + bordas suaves", L"crisp_edges"},
     {L"Soft (suavizado)", L"soft"},
     {L"Soft + bordas suaves", L"soft_edges"},
-    {L"Sharp (nítido)", L"sharp"},
-    {L"Sharp + bordas suaves", L"sharp_edges"},
 };
-const Option kSharp2d[] = {
-    {L"Soft", L"soft"},
+const Opt kSharp2d[] = {
     {L"Sharp (padrão)", L"sharp"},
     {L"Sharpest (mais nítido)", L"sharpest"},
+    {L"Soft", L"soft"},
 };
-const Option kDeinterlace[] = {
+const Opt kDeinterlace[] = {
     {L"Automático (padrão)", L"auto"},
-    {L"Desligado (off)", L"off"},
+    {L"Desligado", L"off"},
     {L"Blend (suave)", L"blend"},
 };
-const Option kPresent[] = {
+const Opt kPresent[] = {
     {L"Automático (padrão)", L"auto"},
     {L"FIFO (VSync)", L"fifo"},
     {L"Mailbox", L"mailbox"},
     {L"Immediate (menor latência)", L"immediate"},
 };
-const Option kRunAhead[] = {
-    {L"Desligado (padrão)", L"0"},
-    {L"1 quadro", L"1"},
-    {L"2 quadros", L"2"},
+
+// ---------------------------------------------------------------------------
+// Cores e utilitários de desenho
+// ---------------------------------------------------------------------------
+inline gd::Color col(unsigned rgb, int a = 255) {
+    return gd::Color((gd::ARGB)((unsigned)(a & 255) << 24) | (rgb & 0xFFFFFFu));
+}
+
+// Paleta "aço escuro + vermelho"
+constexpr unsigned kText = 0xF2F5F8;
+constexpr unsigned kTextDim = 0xA8B2BF;
+constexpr unsigned kMuted = 0x7C8897;
+constexpr unsigned kFaint = 0x5A6572;
+constexpr unsigned kSteel = 0x2E3641;
+constexpr unsigned kSteelHi = 0x4A5566;
+constexpr unsigned kRed = 0xD8232A;
+constexpr unsigned kRedHi = 0xE6393F;
+constexpr unsigned kGold = 0xE3B341;
+constexpr unsigned kGreen = 0x5ADE87;
+constexpr unsigned kAmber = 0xF1C35A;
+
+struct Hot {
+    int act;
+    float x, y, w, h;
 };
-const Option kEeSpeeds[] = {
-    {L"100% (padrão)", L"100"},
-    {L"125%", L"125"},
-    {L"150%", L"150"},
-    {L"175%", L"175"},
-    {L"200%", L"200"},
-    {L"250%", L"250"},
-    {L"300%", L"300"},
-    {L"350%", L"350"},
-    {L"400% (máximo)", L"400"},
-};
-const Option kLanguages[] = {
-    {L"Automático (menu do jogo)", L"auto"},
-    {L"English", L"en"},
-    {L"Français", L"fr"},
-    {L"Deutsch", L"de"},
-    {L"Italiano", L"it"},
-    {L"Español", L"es"},
+
+struct PopupItem {
+    float x, y, w, h;
+    int index;
 };
 
 std::string utf8Of(const std::wstring& w) {
@@ -137,54 +168,136 @@ std::string utf8Of(const std::wstring& w) {
     return s;
 }
 
-std::wstring windowText(HWND h) {
-    if (!h) return L"";
-    int len = GetWindowTextLengthW(h);
-    if (len <= 0) return L"";
-    std::wstring s((size_t)len + 1, L'\0');
-    int got = GetWindowTextW(h, s.data(), len + 1);
-    s.resize((size_t)(got > 0 ? got : 0));
-    return s;
-}
-
-void fillComboOptions(HWND cb, const Option* opts, int n) {
-    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
-    for (int i = 0; i < n; ++i) {
-        int idx = (int)SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)opts[i].label);
-        SendMessageW(cb, CB_SETITEMDATA, idx, (LPARAM)i);
+std::wstring fmtInt(int n) {
+    std::wstring raw = std::to_wstring(n < 0 ? -(long long)n : (long long)n);
+    std::wstring out;
+    int count = 0;
+    for (size_t i = raw.size(); i-- > 0;) {
+        out.insert(out.begin(), raw[i]);
+        if (++count % 3 == 0 && i > 0) out.insert(out.begin(), L'.');
     }
+    if (n < 0) out.insert(out.begin(), L'-');
+    return out;
 }
 
-void selectComboOption(HWND cb, const Option* opts, int n, const std::wstring& value, int fallback = 0) {
-    int sel = fallback;
-    for (int i = 0; i < n; ++i) {
-        if (value == opts[i].value) { sel = i; break; }
+inline void fillRect(gd::Graphics& g, const gd::Brush* b, float x, float y, float w, float h) {
+    g.FillRectangle(b, gd::RectF(x, y, w, h));
+}
+
+void makeChamfer(gd::GraphicsPath& p, float x, float y, float w, float h, float c) {
+    p.Reset();
+    if (c <= 0.5f) { p.AddRectangle(gd::RectF(x, y, w, h)); return; }
+    c = std::min(c, std::min(w, h) / 2.0f);
+    gd::PointF pts[8] = {
+        gd::PointF(x + c, y), gd::PointF(x + w - c, y), gd::PointF(x + w, y + c),
+        gd::PointF(x + w, y + h - c), gd::PointF(x + w - c, y + h), gd::PointF(x + c, y + h),
+        gd::PointF(x, y + h - c), gd::PointF(x, y + c),
+    };
+    p.AddPolygon(pts, 8);
+}
+
+void makeRound(gd::GraphicsPath& p, float x, float y, float w, float h, float r) {
+    p.Reset();
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    if (r <= 0.5f) { p.AddRectangle(gd::RectF(x, y, w, h)); return; }
+    const float d = r * 2;
+    p.AddArc(x, y, d, d, 180, 90);
+    p.AddArc(x + w - d, y, d, d, 270, 90);
+    p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+    p.AddArc(x, y + h - d, d, d, 90, 90);
+    p.CloseFigure();
+}
+
+void fillRound(gd::Graphics& g, float x, float y, float w, float h, float r, const gd::Color& c) {
+    gd::GraphicsPath p;
+    makeRound(p, x, y, w, h, r);
+    gd::SolidBrush b(c);
+    g.FillPath(&b, &p);
+}
+
+void fillChamfer(gd::Graphics& g, float x, float y, float w, float h, float c, const gd::Color& color) {
+    gd::GraphicsPath p;
+    makeChamfer(p, x, y, w, h, c);
+    gd::SolidBrush b(color);
+    g.FillPath(&b, &p);
+}
+
+void fillChamferGrad(gd::Graphics& g, float x, float y, float w, float h, float c, const gd::Color& c1, const gd::Color& c2) {
+    gd::GraphicsPath p;
+    makeChamfer(p, x, y, w, h, c);
+    gd::LinearGradientBrush b(gd::RectF(x, y, w, h), c1, c2, gd::LinearGradientModeVertical);
+    g.FillPath(&b, &p);
+}
+
+void strokeChamfer(gd::Graphics& g, float x, float y, float w, float h, float c, const gd::Color& color, float lw = 1.0f) {
+    gd::GraphicsPath p;
+    makeChamfer(p, x + lw / 2.0f, y + lw / 2.0f, w - lw, h - lw, std::max(0.0f, c - lw * 0.35f));
+    gd::Pen pen(color, lw);
+    g.DrawPath(&pen, &p);
+}
+
+void strokeChamferInset(gd::Graphics& g, float x, float y, float w, float h, float c, float inset, const gd::Color& color, float lw = 1.0f) {
+    gd::GraphicsPath p;
+    makeChamfer(p, x + inset, y + inset, w - inset * 2.0f, h - inset * 2.0f, std::max(0.0f, c - inset * 0.4f));
+    gd::Pen pen(color, lw);
+    g.DrawPath(&pen, &p);
+}
+
+// Texto com o formato tipográfico (sem padding extra) e alinhamentos auxiliares.
+struct Painter {
+    gd::Graphics& g;
+    const gd::StringFormat* fmt;
+
+    float width(const gd::Font& f, const std::wstring& s) const {
+        if (s.empty()) return 0.0f;
+        gd::RectF box;
+        gd::PointF origin(0, 0);
+        g.MeasureString(s.c_str(), (INT)s.size(), &f, origin, fmt, &box);
+        return box.Width;
     }
-    SendMessageW(cb, CB_SETCURSEL, sel, 0);
-}
+    float height(const gd::Font& f) const { return f.GetHeight(&g); }
+    std::wstring fit(const gd::Font& f, const std::wstring& s, float maxW) const {
+        if (maxW <= 6.0f) return L"";
+        if (width(f, s) <= maxW) return s;
+        const std::wstring dots = L"…";
+        const float dw = width(f, dots);
+        if (dw > maxW) return L"";
+        size_t lo = 0, hi = s.size();
+        while (lo < hi) {
+            size_t mid = (lo + hi + 1) / 2;
+            if (width(f, s.substr(0, mid)) + dw <= maxW) lo = mid; else hi = mid - 1;
+        }
+        std::wstring out = s.substr(0, lo);
+        while (!out.empty() && out.back() == L' ') out.pop_back();
+        return out + dots;
+    }
+    void text(float x, float y, const gd::Font& f, const gd::Color& c, const std::wstring& s) const {
+        if (s.empty()) return;
+        gd::SolidBrush b(c);
+        g.DrawString(s.c_str(), (INT)s.size(), &f, gd::PointF(x, y), fmt, &b);
+    }
+    void textMid(float x, float cy, const gd::Font& f, const gd::Color& c, const std::wstring& s) const {
+        text(x, cy - height(f) / 2.0f, f, c, s);
+    }
+    void textCentered(float cx, float cy, const gd::Font& f, const gd::Color& c, const std::wstring& s) const {
+        text(cx - width(f, s) / 2.0f, cy - height(f) / 2.0f, f, c, s);
+    }
+    void textRight(float rx, float y, const gd::Font& f, const gd::Color& c, const std::wstring& s) const {
+        text(rx - width(f, s), y, f, c, s);
+    }
+};
 
-std::wstring comboOptionValue(HWND cb, const Option* opts, int n, int fallback = 0) {
-    int sel = (int)SendMessageW(cb, CB_GETCURSEL, 0, 0);
-    if (sel < 0) return opts[fallback].value;
-    LRESULT d = SendMessageW(cb, CB_GETITEMDATA, sel, 0);
-    if (d == CB_ERR || d < 0 || d >= n) return opts[fallback].value;
-    return opts[d].value;
-}
-
-std::wstring appTitle() {
-    return L"10.000 Bullets — BulletsRecomp Launcher";
-}
-
-// ===========================================================================
+// ---------------------------------------------------------------------------
 // App
-// ===========================================================================
+// ---------------------------------------------------------------------------
 class App {
 public:
     App(HINSTANCE hinst, std::wstring exePath, std::wstring configOverride)
         : hinst_(hinst), exePath_(std::move(exePath)), configPathOverride_(std::move(configOverride)) {}
     ~App();
 
-    bool create(int nCmdShow, std::wstring& error);
+    bool create(std::wstring& error);
     int run();
     HWND hwnd() const { return hwnd_; }
 
@@ -194,627 +307,1449 @@ private:
     std::wstring configPathOverride_;
     HWND hwnd_ = nullptr;
 
-    int dpi_ = 96;
-    double scale_ = 1.0;
+    // Escala efetiva (DPI e área útil da tela), deslocamento da área lógica e buffer de pintura
+    float baseScale_ = 1.0f;
+    float scale_ = 1.0f;
+    float offX_ = 0.0f, offY_ = 0.0f;
+    bool maximized_ = false;
+    RECT normalRect_{};
+    std::unique_ptr<gd::Bitmap> backBmp_;
+    int backW_ = 0, backH_ = 0;
 
+    // Recursos gráficos
+    std::unique_ptr<gd::StringFormat> fmt_;
+    std::unique_ptr<gd::FontFamily> famUi_, famMono_, famHero_;
+    std::unique_ptr<gd::Font> fTitleBar_, fLogo_, fSeal_, fHeaderSmall_, fHeaderValue_, fVersion_, fBtnBig_, fBtnMid_,
+        fBtnSub_, fHeroTitle_, fHeroSub_, fPill_, fPath_, fIsoStatus_, fNav_, fCardTitle_, fCardTag_, fTileTitle_,
+        fTileSub_, fFieldLabel_, fCombo_, fBody_, fBodyBold_, fSmall_, fCapMini_, fTrack_, fUpdateBtn_, fLink_, fAct_,
+        fMono_, fBullet_, fBadge_;
+    std::unique_ptr<gd::Bitmap> hero_;
+    IStream* heroStream_ = nullptr;
+    std::unique_ptr<gd::Bitmap> iconBmp_;
+    HICON iconBig_ = nullptr, iconSmall_ = nullptr;
+
+    // Estado da aplicação
     Paths paths_;
     Config cfg_;
+    std::wstring cfgPath_;
     IsoInfo lastIso_;
+    std::wstring validatedIsoPath_;
     bool runnerReady_ = false;
+    std::wstring status_;
+    std::uint64_t savesBytes_ = 0;
+    ULONGLONG gameStartTick_ = 0;
 
-    HFONT fontUi_ = nullptr, fontBold_ = nullptr, fontTitle_ = nullptr, fontSubtitle_ = nullptr, fontMono_ = nullptr, fontPlay_ = nullptr;
+    // Interação
+    std::vector<Hot> hots_;
+    int hover_ = 0;
+    int pressed_ = 0;
+    bool tracking_ = false;
+    int openCombo_ = -1;
+    int popupHover_ = -1;
+    int popupSel_ = -1;
+    float popupX_ = 0, popupY_ = 0, popupW_ = 0, popupH_ = 0;
+    std::vector<PopupItem> popupItems_;
 
-    // Controles
-    HWND tabs_ = nullptr;
-    HWND title_ = nullptr, subtitle_ = nullptr;
+    // Atualizações (GitHub)
+    bool updateChecking_ = false;
+    bool updateUserInitiated_ = false;
+    bool updateAvailable_ = false;
+    bool updateOk_ = false;
+    bool updateFailed_ = false;
+    std::wstring updateError_;
+    std::wstring updateTag_;
+    std::wstring releaseUrl_;
+    std::thread updateThread_;
+    std::mutex updateMutex_;
+    UpdateInfo updateResult_;
 
-    HWND lblIso_ = nullptr, isoEdit_ = nullptr, btnBrowse_ = nullptr, btnDetect_ = nullptr, isoStatus_ = nullptr, runnerStatus_ = nullptr;
-    HWND btnPlay_ = nullptr, btnBuild_ = nullptr, btnCancel_ = nullptr, progress_ = nullptr, statusHome_ = nullptr, lblActivity_ = nullptr, logHomeEdit_ = nullptr;
+    // Música (streams VDS da ISO -> WAV em saves\music)
+    std::thread musicWorker_;
+    std::atomic<int> musicGen_{0};
+    std::atomic<int> musicCount_{0};
+    std::mutex musicMutex_;
+    std::wstring musicReadyWav_;
+    int musicReadyTrack_ = -1;
+    std::wstring musicError_;
+    std::vector<MusicStream> musicStreams_; // usado apenas pela thread de música
+    bool musicIndexLoaded_ = false;
+    std::wstring musicIndexIso_;
+    int musicPlaying_ = -1;
+    std::wstring musicLastLog_;
 
-    HWND grpVideo_ = nullptr, lblRenderer_ = nullptr, cbRenderer_ = nullptr, lblScale_ = nullptr, cbScale_ = nullptr;
-    HWND lblLook_ = nullptr, cbLook_ = nullptr, lblSharp2d_ = nullptr, cbSharp2d_ = nullptr, lblDeint_ = nullptr, cbDeinterlace_ = nullptr;
-    HWND lblPresent_ = nullptr, cbPresent_ = nullptr, chkWidescreen_ = nullptr, chkFullscreen_ = nullptr;
-    HWND grpAudio_ = nullptr, lblVolume_ = nullptr, trackVolume_ = nullptr, lblVolumeValue_ = nullptr, chkMute_ = nullptr, chkMuteBg_ = nullptr;
-    HWND grpAdv_ = nullptr, lblRunAhead_ = nullptr, cbRunAhead_ = nullptr, lblEeSpeed_ = nullptr, cbEeSpeed_ = nullptr, lblLanguage_ = nullptr, cbLanguage_ = nullptr;
-    HWND grpFiles_ = nullptr, btnSave_ = nullptr, btnOpenKeys_ = nullptr, btnReset_ = nullptr, lblHint_ = nullptr, lblConfirm_ = nullptr;
-
-    HWND lblLogs_ = nullptr, logLogsEdit_ = nullptr, btnLogsOpenDir_ = nullptr, btnLogsOpenGame_ = nullptr, btnLogsClear_ = nullptr;
-    HWND aboutEdit_ = nullptr;
-
-    std::vector<HWND> pages_[5];  // 0..3 abas, 4 sempre visível
-    int activeTab_ = 0;
-
-    std::wstring isoStatusText_, runnerStatusText_, customEeValue_;
-    int isoState_ = 0;     // 0 neutro, 1 ok, 2 erro
-    int runnerState_ = 0;  // 0 neutro, 1 ok, 2 aviso
-    bool suppressIsoChange_ = false;
-
-    // Logs
+    // Log / atividade
     std::mutex logMutex_;
     std::vector<std::wstring> pendingOutput_;
     std::atomic<bool> logPosted_{false};
     std::ofstream sessionFile_;
     std::wstring sessionLogPath_;
+    std::deque<std::wstring> logLines_;
 
     // Processos
     std::unique_ptr<ProcessRunner> buildRunner_;
     std::unique_ptr<ProcessRunner> gameRunner_;
     bool buildRunning_ = false;
     bool gameRunning_ = false;
+    bool pendingAutoPlay_ = false;
+    int animTick_ = 0;
+    bool animTimer_ = false;
     std::atomic<bool> closing_{false};
     std::wstring lastBuildLog_;
 
-    HICON iconBig_ = nullptr, iconSmall_ = nullptr;
+    // Criação / gráficos
+    void initGraphics();
+    void loadHero();
+    bool loadHeroFromResource();
+    bool loadHeroFromFile(const std::wstring& path);
+    void paint();
+    void paintAll(gd::Graphics& g);
+    void layoutForClient(int w, int h);
 
-    // Criação / layout
-    void createFonts();
-    HWND addControl(DWORD exStyle, const wchar_t* cls, const wchar_t* text, DWORD style, int id, int page, HFONT font);
-    void createControls();
-    void updatePageVisibility();
-    void layout();
-    void layoutHome(int cl, int ct, int cw, int ch);
-    void layoutConfig(int cl, int ct, int cw, int ch);
-    void layoutLogs(int cl, int ct, int cw, int ch);
-    void layoutAbout(int cl, int ct, int cw, int ch);
-    int S(int logical) const { return (int)(logical * scale_ + 0.5); }
+    // Layout / interação
+    void buildHots(gd::Graphics& g);
+    int hotAt(float x, float y) const;
+    void openCombo(int id);
+    void closeCombo();
+    void updatePopupLayout(gd::Graphics& g);
+    gd::RectF comboRect(int id) const;
+    void getComboOptions(int id, std::vector<Opt>& out, int& selected) const;
+    std::wstring comboCurrentLabel(int id) const;
+    void applyComboValue(int id, const std::wstring& value);
+    std::wstring updateButtonLabel() const;
+    std::wstring updateStateLabel() const;
+    std::wstring updateStatusText() const;
+    std::wstring lastPlayedValue() const;
+    std::wstring playTimeLabel() const;
+    struct UpdateRow { float swX = 0, labelX = 0, labelW = 0, linkX = 0, linkW = 0; gd::RectF btn; };
+    UpdateRow updateRowLayout(gd::Graphics& g);
+    struct Badge { float x, y, w, h; std::wstring text; unsigned dot; int act; };
+    std::vector<Badge> badgeLayout(gd::Graphics& g);
+    void toggleMaximize();
 
-    // Config
-    void applyConfigToUi(const Config& c);
-    Config readUiConfig();
-    void fillScaleCombo(int rendererIdx, int want);
-    int scaleFromCombo();
-    void fillEeSpeedCombo(int selected);
-    void updateVolumeLabel();
-    void refreshIsoStatus();
-    void refreshRunnerStatus();
-    void setHomeStatus(const std::wstring& s);
-    void setIsoTextAndPersist(const std::wstring& iso);
-    void updateControls();
-    void showTab(int index);
+    // Desenho
+    void drawTitleBar(gd::Graphics& g, Painter& p);
+    void drawHeader(gd::Graphics& g, Painter& p);
+    void drawHero(gd::Graphics& g, Painter& p);
+    void drawCard(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& title,
+                  const std::wstring& tag, int icon);
+    void drawIcon(gd::Graphics& g, int icon, float cx, float cy, const gd::Color& c);
+    void drawSwitch(gd::Graphics& g, float x, float y, bool on, bool enabled = true);
+    void drawToggleTile(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& title,
+                        const std::wstring& sub, bool on, int act);
+    void drawCombo(gd::Graphics& g, Painter& p, int id, float x, float y, float w, float h);
+    void drawSteelButton(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& label,
+                         int act, bool enabled);
+    void drawNavButton(gd::Graphics& g, float x, float y, float w, float h, int dir, bool enabled, int act);
+    void drawCardOptim(gd::Graphics& g, Painter& p);
+    void drawCardExtras(gd::Graphics& g, Painter& p);
+    void drawCardUpdates(gd::Graphics& g, Painter& p);
+    void drawFooterActivity(gd::Graphics& g, Painter& p);
+    void drawFooterBadges(gd::Graphics& g, Painter& p);
+    void drawPopup(gd::Graphics& g, Painter& p);
+
+    // Config / estado
+    void refreshDerived();
+    void refreshSavesSize();
+    void addPlayTime();
+    void onConfigChanged();
     void persistConfigQuietly();
+    void onIsoChanged(const std::wstring& iso);
+    std::wstring defaultStatus() const;
 
     // Ações
+    void activate(int act);
     void onBrowseIso();
     void onDetectIso();
-    void startBuild();
+    void startBuild(bool autoPlay);
     void cancelBuild();
     void startGame();
     void stopGame();
-    void saveSettings();
-    void openKeysIni();
-    void resetDefaults();
     void openPath(const std::wstring& path);
     void openLogsFolder();
-    void openLatestGameLog();
-    std::wstring findLatestGameLog();
-    void showAboutText();
+
+    // Música
+    void startMusicAsync();
+    void stopMusicOnly();
+    void onMusicReady(int gen);
+    void changeTrack(int delta);
+
+    // Atualizações
+    void runUpdateCheck(bool userInitiated);
+    void onUpdateDone();
 
     // Log
     void enqueueOutput(const std::wstring& raw);
     void logLine(const std::wstring& text);
     void flushPendingOutput();
-    void appendToEdit(HWND edit, const std::wstring& text);
 
-    // Processos / mensagens
+    // Processos
+    bool confirmClose();
     void onBuildDone(int code);
     void onGameDone(int code);
-    bool confirmClose();
-    void drawPlayButton(const DRAWITEMSTRUCT* dis);
 
-    // WndProc
+    // Mensagens
+    void onMouseMove(float x, float y);
+    void onLButtonDown(float x, float y, LPARAM lp);
+    void onLButtonUp(float x, float y);
+    void onSetCursor();
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT handleMessage(UINT msg, WPARAM wp, LPARAM lp);
     LRESULT onCreate();
-    void onCommand(int id, int code, HWND ctl);
 };
 
 // ---------------------------------------------------------------------------
-// Criação de fontes e controles
+// Criação da janela e recursos gráficos
 // ---------------------------------------------------------------------------
-void App::createFonts() {
-    auto mk = [&](int pt, bool bold, const wchar_t* face) {
-        return CreateFontW(-MulDiv(pt, dpi_, 72), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH | FF_DONTCARE, face);
-    };
-    fontUi_ = mk(9, false, L"Segoe UI");
-    fontBold_ = mk(9, true, L"Segoe UI");
-    fontTitle_ = mk(22, true, L"Segoe UI");
-    fontSubtitle_ = mk(10, false, L"Segoe UI");
-    fontMono_ = mk(9, false, L"Consolas");
-    fontPlay_ = mk(10, true, L"Segoe UI");
+App::~App() {
+    closing_.store(true);
+    if (buildRunner_) { buildRunner_->cancel(); buildRunner_->wait(); }
+    if (gameRunner_) { gameRunner_->cancel(); gameRunner_->wait(); }
+    if (musicWorker_.joinable()) musicWorker_.join();
+    if (updateThread_.joinable()) updateThread_.join();
+    PlaySoundW(nullptr, 0, 0);
+    if (sessionFile_.is_open()) sessionFile_.close();
+    hero_.reset();
+    if (heroStream_) { heroStream_->Release(); heroStream_ = nullptr; }
+    iconBmp_.reset();
+    fTitleBar_.reset(); fLogo_.reset(); fSeal_.reset(); fHeaderSmall_.reset(); fHeaderValue_.reset(); fVersion_.reset();
+    fBtnBig_.reset(); fBtnMid_.reset(); fBtnSub_.reset(); fHeroTitle_.reset(); fHeroSub_.reset(); fPill_.reset();
+    fPath_.reset(); fIsoStatus_.reset(); fNav_.reset(); fCardTitle_.reset(); fCardTag_.reset(); fTileTitle_.reset();
+    fTileSub_.reset(); fFieldLabel_.reset(); fCombo_.reset(); fBody_.reset(); fBodyBold_.reset(); fSmall_.reset();
+    fCapMini_.reset(); fTrack_.reset(); fUpdateBtn_.reset(); fLink_.reset(); fAct_.reset(); fMono_.reset();
+    fBullet_.reset(); fBadge_.reset();
+    famUi_.reset(); famMono_.reset(); famHero_.reset();
+    fmt_.reset();
+    backBmp_.reset();
+    if (iconSmall_) { DestroyIcon(iconSmall_); iconSmall_ = nullptr; }
+    if (iconBig_) { DestroyIcon(iconBig_); iconBig_ = nullptr; }
 }
 
-HWND App::addControl(DWORD exStyle, const wchar_t* cls, const wchar_t* text, DWORD style, int id, int page, HFONT font) {
-    HWND h = CreateWindowExW(exStyle, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, hwnd_, (HMENU)(INT_PTR)id, hinst_, nullptr);
-    if (!h) return nullptr;
-    if (font) SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
-    if (page >= 0 && page < 5) pages_[page].push_back(h);
-    return h;
-}
+bool App::create(std::wstring& error) {
+    // Escala efetiva: DPI do sistema, reduzida se a janela não couber na área útil da tela.
+    int dpi = 96;
+    if (HDC sdc = GetDC(nullptr)) {
+        dpi = GetDeviceCaps(sdc, LOGPIXELSX);
+        ReleaseDC(nullptr, sdc);
+    }
+    if (dpi <= 0) dpi = 96;
+    const double dpiScale = dpi / 96.0;
+    RECT wa{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const double waW = std::max(320.0, (double)(wa.right - wa.left));
+    const double waH = std::max(240.0, (double)(wa.bottom - wa.top));
+    double sc = std::min(dpiScale, std::min((waW - 16.0) / (double)kW, (waH - 16.0) / (double)kH));
+    if (sc < 0.5) sc = 0.5;
+    baseScale_ = (float)sc;
+    scale_ = baseScale_;
+    offX_ = offY_ = 0.0f;
+    const int w = (int)std::lround(kW * scale_);
+    const int h = (int)std::lround(kH * scale_);
+    const int x = wa.left + ((wa.right - wa.left) - w) / 2;
+    const int y = wa.top + ((wa.bottom - wa.top) - h) / 2;
 
-void App::createControls() {
-    // Cabeçalho e abas (sempre visíveis)
-    title_ = addControl(0, L"STATIC", L"10.000 BULLETS", SS_LEFT | SS_NOPREFIX, IDC_TITLE, 4, fontTitle_);
-    subtitle_ = addControl(0, L"STATIC", L"Port nativo em C++ para PC  ·  PlayStation 2 PAL (SLES-53481)  ·  BulletsRecomp 1.0.0", SS_LEFT | SS_NOPREFIX, IDC_SUBTITLE, 4, fontSubtitle_);
+    iconBig_ = (HICON)LoadImageW(hinst_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    iconSmall_ = (HICON)LoadImageW(hinst_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    if (!iconBig_) iconBig_ = LoadIconW(nullptr, IDI_APPLICATION);
+    if (!iconSmall_) iconSmall_ = LoadIconW(nullptr, IDI_APPLICATION);
+    if (iconSmall_) { iconBmp_.reset(gd::Bitmap::FromHICON(iconSmall_)); if (iconBmp_ && iconBmp_->GetLastStatus() != gd::Ok) iconBmp_.reset(); }
 
-    tabs_ = addControl(0, WC_TABCONTROLW, L"", TCS_HOTTRACK | WS_CLIPSIBLINGS | WS_TABSTOP, IDC_TABS, 4, fontUi_);
-    if (tabs_) {
-        const wchar_t* names[4] = {L"Início", L"Configurações", L"Logs", L"Sobre"};
-        for (int i = 0; i < 4; ++i) {
-            TCITEMW ti{};
-            ti.mask = TCIF_TEXT;
-            ti.pszText = (LPWSTR)names[i];
-            SendMessageW(tabs_, TCM_INSERTITEMW, i, (LPARAM)&ti);
-        }
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_DROPSHADOW;
+    wc.lpfnWndProc = &App::WndProc;
+    wc.hInstance = hinst_;
+    wc.hIcon = iconBig_;
+    wc.hIconSm = iconSmall_;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = L"BulletsRecompLauncherV2";
+    if (!RegisterClassExW(&wc)) {
+        error = L"Falha ao registrar a classe da janela.";
+        return false;
     }
 
-    // ---- Aba Início -------------------------------------------------------
-    lblIso_ = addControl(0, L"STATIC", L"ISO do jogo (PlayStation 2 PAL — SLES-53481):", SS_LEFT | SS_NOPREFIX, IDC_LBL_ISO, 0, fontUi_);
-    isoEdit_ = addControl(WS_EX_CLIENTEDGE, L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP, IDC_ISO_EDIT, 0, fontUi_);
-    btnBrowse_ = addControl(0, L"BUTTON", L"Procurar...", BS_PUSHBUTTON | WS_TABSTOP, IDC_ISO_BROWSE, 0, fontUi_);
-    btnDetect_ = addControl(0, L"BUTTON", L"Detectar ISO", BS_PUSHBUTTON | WS_TABSTOP, IDC_ISO_DETECT, 0, fontUi_);
-    isoStatus_ = addControl(0, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_ISO_STATUS, 0, fontUi_);
-    runnerStatus_ = addControl(0, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_RUNNER_STATUS, 0, fontUi_);
-    btnPlay_ = addControl(0, L"BUTTON", L"Jogar", BS_OWNERDRAW | WS_TABSTOP, IDC_BTN_PLAY, 0, fontPlay_);
-    btnBuild_ = addControl(0, L"BUTTON", L"Preparar / Compilar", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_BUILD, 0, fontBold_);
-    btnCancel_ = addControl(0, L"BUTTON", L"Cancelar compilação", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_CANCEL, 0, fontUi_);
-    progress_ = addControl(0, PROGRESS_CLASSW, L"", PBS_MARQUEE, IDC_PROGRESS, 0, fontUi_);
-    statusHome_ = addControl(0, L"STATIC", L"Pronto.", SS_LEFT | SS_NOPREFIX, IDC_STATUS_HOME, 0, fontUi_);
-    lblActivity_ = addControl(0, L"STATIC", L"Atividade (saída da compilação e do jogo):", SS_LEFT | SS_NOPREFIX, IDC_LBL_ACTIVITY, 0, fontBold_);
-    logHomeEdit_ = addControl(WS_EX_CLIENTEDGE, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_LOG_HOME, 0, fontMono_);
-    SendMessageW(logHomeEdit_, EM_SETLIMITTEXT, 2000000, 0);
-    SendMessageW(progress_, PBM_SETMARQUEE, FALSE, 0);
-
-    // ---- Aba Configurações ------------------------------------------------
-    grpVideo_ = addControl(0, L"BUTTON", L"Vídeo", BS_GROUPBOX, IDC_CFG_GRP_VIDEO, 1, fontUi_);
-    lblRenderer_ = addControl(0, L"STATIC", L"Renderizador:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_RENDERER, 1, fontUi_);
-    cbRenderer_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_RENDERER, 1, fontUi_);
-    lblScale_ = addControl(0, L"STATIC", L"Escala interna:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_SCALE, 1, fontUi_);
-    cbScale_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_SCALE, 1, fontUi_);
-    lblLook_ = addControl(0, L"STATIC", L"Aparência da imagem:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_LOOK, 1, fontUi_);
-    cbLook_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_LOOK, 1, fontUi_);
-    lblSharp2d_ = addControl(0, L"STATIC", L"Nitidez dos gráficos 2D:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_SHARP2D, 1, fontUi_);
-    cbSharp2d_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_SHARP2D, 1, fontUi_);
-    lblDeint_ = addControl(0, L"STATIC", L"Desentrelaçamento:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_DEINT, 1, fontUi_);
-    cbDeinterlace_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_DEINT, 1, fontUi_);
-    lblPresent_ = addControl(0, L"STATIC", L"Apresentação / VSync:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_PRESENT, 1, fontUi_);
-    cbPresent_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_PRESENT, 1, fontUi_);
-    chkFullscreen_ = addControl(0, L"BUTTON", L"Tela cheia (fullscreen)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CFG_FULLSCREEN, 1, fontUi_);
-    chkWidescreen_ = addControl(0, L"BUTTON", L"Widescreen 16:9", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CFG_WIDESCREEN, 1, fontUi_);
-
-    grpAudio_ = addControl(0, L"BUTTON", L"Áudio", BS_GROUPBOX, IDC_CFG_GRP_AUDIO, 1, fontUi_);
-    lblVolume_ = addControl(0, L"STATIC", L"Volume:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_VOLUME, 1, fontUi_);
-    trackVolume_ = addControl(0, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_BOTTOM | TBS_AUTOTICKS | WS_TABSTOP, IDC_CFG_VOLUME, 1, fontUi_);
-    lblVolumeValue_ = addControl(0, L"STATIC", L"100%", SS_RIGHT | SS_NOPREFIX, IDC_CFG_VOLUME_LBL, 1, fontBold_);
-    SendMessageW(trackVolume_, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
-    SendMessageW(trackVolume_, TBM_SETTICFREQ, 10, 0);
-    SendMessageW(trackVolume_, TBM_SETPAGESIZE, 0, 10);
-    SendMessageW(trackVolume_, TBM_SETPOS, TRUE, 100);
-    chkMute_ = addControl(0, L"BUTTON", L"Silenciar o som", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CFG_MUTE, 1, fontUi_);
-    chkMuteBg_ = addControl(0, L"BUTTON", L"Silenciar quando a janela estiver em segundo plano", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CFG_MUTE_BG, 1, fontUi_);
-
-    grpAdv_ = addControl(0, L"BUTTON", L"Avançado", BS_GROUPBOX, IDC_CFG_GRP_ADV, 1, fontUi_);
-    lblRunAhead_ = addControl(0, L"STATIC", L"Run-ahead:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_RUNAHEAD, 1, fontUi_);
-    cbRunAhead_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_RUNAHEAD, 1, fontUi_);
-    lblEeSpeed_ = addControl(0, L"STATIC", L"Velocidade do Emotion Engine:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_EESPEED, 1, fontUi_);
-    cbEeSpeed_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_EESPEED, 1, fontUi_);
-    lblLanguage_ = addControl(0, L"STATIC", L"Idioma dos textos:", SS_LEFT | SS_NOPREFIX, IDC_CFG_LBL_LANG, 1, fontUi_);
-    cbLanguage_ = addControl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CFG_LANG, 1, fontUi_);
-
-    grpFiles_ = addControl(0, L"BUTTON", L"Arquivos e configurações", BS_GROUPBOX, IDC_CFG_GRP_FILES, 1, fontUi_);
-    btnSave_ = addControl(0, L"BUTTON", L"Salvar configurações", BS_PUSHBUTTON | WS_TABSTOP, IDC_CFG_SAVE, 1, fontBold_);
-    btnOpenKeys_ = addControl(0, L"BUTTON", L"Abrir keys.ini", BS_PUSHBUTTON | WS_TABSTOP, IDC_CFG_OPEN_KEYS, 1, fontUi_);
-    btnReset_ = addControl(0, L"BUTTON", L"Restaurar padrões", BS_PUSHBUTTON | WS_TABSTOP, IDC_CFG_RESET, 1, fontUi_);
-    lblHint_ = addControl(0, L"STATIC", L"As opções acima são gravadas em launcher.ini e aplicadas em saves\\keys.ini (atalhos e demais linhas são preservados).", SS_LEFT | SS_NOPREFIX, IDC_CFG_HINT, 1, fontUi_);
-    lblConfirm_ = addControl(0, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_CFG_CONFIRM, 1, fontUi_);
-
-    fillComboOptions(cbRenderer_, kRenderers, countOf(kRenderers));
-    fillComboOptions(cbLook_, kLooks, countOf(kLooks));
-    fillComboOptions(cbSharp2d_, kSharp2d, countOf(kSharp2d));
-    fillComboOptions(cbDeinterlace_, kDeinterlace, countOf(kDeinterlace));
-    fillComboOptions(cbPresent_, kPresent, countOf(kPresent));
-    fillComboOptions(cbRunAhead_, kRunAhead, countOf(kRunAhead));
-    fillComboOptions(cbLanguage_, kLanguages, countOf(kLanguages));
-    fillScaleCombo(0, 1);
-    fillEeSpeedCombo(100);
-
-    // ---- Aba Logs ---------------------------------------------------------
-    lblLogs_ = addControl(0, L"STATIC", L"Saída da sessão (launcher, compilação e jogo):", SS_LEFT | SS_NOPREFIX, IDC_LOGS_LABEL, 2, fontBold_);
-    btnLogsOpenDir_ = addControl(0, L"BUTTON", L"Abrir pasta de logs", BS_PUSHBUTTON | WS_TABSTOP, IDC_LOGS_OPEN_DIR, 2, fontUi_);
-    btnLogsOpenGame_ = addControl(0, L"BUTTON", L"Abrir log do jogo", BS_PUSHBUTTON | WS_TABSTOP, IDC_LOGS_OPEN_GAME, 2, fontUi_);
-    btnLogsClear_ = addControl(0, L"BUTTON", L"Limpar", BS_PUSHBUTTON | WS_TABSTOP, IDC_LOGS_CLEAR, 2, fontUi_);
-    logLogsEdit_ = addControl(WS_EX_CLIENTEDGE, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_LOGS_EDIT, 2, fontMono_);
-    SendMessageW(logLogsEdit_, EM_SETLIMITTEXT, 2000000, 0);
-
-    // ---- Aba Sobre --------------------------------------------------------
-    aboutEdit_ = addControl(WS_EX_CLIENTEDGE, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_ABOUT_EDIT, 3, fontUi_);
-    SendMessageW(aboutEdit_, EM_SETLIMITTEXT, 200000, 0);
-    showAboutText();
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"10,000 Bullets - PC RECOMPILATION",
+                                WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, x, y, w, h, nullptr, nullptr, hinst_, this);
+    if (!hwnd) {
+        error = L"Falha ao criar a janela do launcher.";
+        return false;
+    }
+    normalRect_ = RECT{x, y, x + w, y + h};
+    // Cantos retos no Windows 11 (combina com a moldura chanfrada; ignorado em versões anteriores).
+    if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+        using DwmSetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+        auto fn = reinterpret_cast<DwmSetAttrFn>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")));
+        if (fn) { int pref = 1; fn(hwnd, 33, &pref, sizeof(pref)); }
+        FreeLibrary(dwm);
+    }
+    return true;
 }
 
-void App::showAboutText() {
-    const std::wstring t =
-        L"10.000 Bullets — BulletsRecomp 1.0.0\r\n"
-        L"Port nativo para Windows em C++20 do jogo 10.000 Bullets (PlayStation 2, disco PAL SLES-53481).\r\n"
-        L"\r\n"
-        L"COMO FUNCIONA\r\n"
-        L"• O launcher valida a sua ISO (ISO 9660, SYSTEM.CNF, BOOT2 e serial SLES-53481).\r\n"
-        L"• \"Preparar / Compilar\" traduz o executável do disco para C++ e compila o runner nativo ps2run.exe (backend ps2nr, commit 8e7b63b).\r\n"
-        L"• \"Jogar\" executa o runner com a sua ISO. Nenhum arquivo do jogo é baixado ou redistribuído: o port é gerado a partir do disco que você fornece.\r\n"
-        L"\r\n"
-        L"NO JOGO\r\n"
-        L"• F1 abre o menu rápido (salvar/carregar, imagem, resolução, tela cheia, som, teclas, sair).\r\n"
-        L"• F2 alterna a aparência da imagem; F5 salva e F8 carrega o estado rápido; F9 gera o relatório de problema; F11 alterna tela cheia.\r\n"
-        L"• Os controles de teclado e mouse ficam em saves\\keys.ini e podem ser alterados no próprio jogo (F1) ou editando o arquivo.\r\n"
-        L"• As opções de imagem e som definidas na aba Configurações são gravadas em saves\\keys.ini ao jogar; os atalhos e demais linhas são preservados.\r\n"
-        L"\r\n"
-        L"ARQUIVOS\r\n"
-        L"• launcher.ini — configurações desta janela.\r\n"
-        L"• saves\\keys.ini — opções de imagem/som e teclas (usado pelo launcher e pelo F1).\r\n"
-        L"• saves\\logs\\ — logs do launcher, da compilação (build-*.log) e do jogo (ps2run_*.log).\r\n"
-        L"• saves\\memcard.ps2 — memory card virtual (criado no primeiro uso); saves\\states\\ — estados rápidos.\r\n"
-        L"• backend\\games\\10000bullets\\ e backend\\build\\native-10000bullets\\ — dados e runner gerados a partir da ISO.\r\n"
-        L"\r\n"
-        L"CRÉDITOS E LICENÇAS\r\n"
-        L"• Backend de recompilação: ps2nr (exoteric33/ps2-native-recomp), licença GPL-3.0.\r\n"
-        L"• Renderer PCSX2 GS derivado do PCSX2 (GPL-3.0); renderer clássico e runtime do ps2nr.\r\n"
-        L"• 10.000 Bullets é marca de seus respectivos donos. Este projeto não inclui conteúdo do jogo.\r\n";
-    if (aboutEdit_) SetWindowTextW(aboutEdit_, t.c_str());
+int App::run() {
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return (int)msg.wParam;
 }
 
-// ---------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------
-void App::updatePageVisibility() {
-    for (int p = 0; p < 4; ++p)
-        for (HWND h : pages_[p])
-            if (h) ShowWindow(h, (p == activeTab_) ? SW_SHOW : SW_HIDE);
+void App::layoutForClient(int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    if (maximized_) {
+        float sc = std::min((float)w / kW, (float)h / kH);
+        if (sc < 0.35f) sc = 0.35f;
+        scale_ = sc;
+        offX_ = ((float)w - kW * sc) / 2.0f;
+        offY_ = ((float)h - kH * sc) / 2.0f;
+    } else {
+        scale_ = baseScale_;
+        offX_ = 0.0f;
+        offY_ = 0.0f;
+    }
 }
 
-void App::showTab(int index) {
-    if (index < 0 || index > 3) return;
-    activeTab_ = index;
-    if (tabs_) SendMessageW(tabs_, TCM_SETCURSEL, index, 0);
-    updatePageVisibility();
-}
-
-void App::layout() {
-    if (!hwnd_ || !tabs_) return;
+void App::toggleMaximize() {
+    if (!hwnd_) return;
+    closeCombo();
+    if (!maximized_) {
+        RECT wr{};
+        GetWindowRect(hwnd_, &wr);
+        normalRect_ = wr;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        RECT area{};
+        if (mon && GetMonitorInfoW(mon, &mi)) area = mi.rcWork;
+        else SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+        maximized_ = true;
+        SetWindowPos(hwnd_, nullptr, area.left, area.top, area.right - area.left, area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+        maximized_ = false;
+        SetWindowPos(hwnd_, nullptr, normalRect_.left, normalRect_.top, normalRect_.right - normalRect_.left,
+                     normalRect_.bottom - normalRect_.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     RECT rc{};
     GetClientRect(hwnd_, &rc);
-    int w = rc.right - rc.left, h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return;
-
-    MoveWindow(title_, S(20), S(8), w - S(40), S(36), TRUE);
-    MoveWindow(subtitle_, S(22), S(44), w - S(40), S(20), TRUE);
-    // O controle de abas cobre só a faixa dos títulos: o corpo das páginas fica sobre o fundo
-    // padrão da janela (COLOR_BTNFACE), igual ao dos rótulos/checkboxes, sem faixas de cor.
-    MoveWindow(tabs_, S(14), S(64), w - S(28), S(32), TRUE);
-
-    int cl = S(30), ct = S(64) + S(34);
-    int cr = w - S(30), cb = h - S(24);
-    int cw = cr - cl, ch = cb - ct;
-    layoutHome(cl, ct, cw, ch);
-    layoutConfig(cl, ct, cw, ch);
-    layoutLogs(cl, ct, cw, ch);
-    layoutAbout(cl, ct, cw, ch);
+    layoutForClient(rc.right - rc.left, rc.bottom - rc.top);
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void App::layoutHome(int cl, int ct, int cw, int ch) {
-    int x = cl, y = ct, w = cw;
-    const int btnH = S(28), btnW = S(120);
-    MoveWindow(lblIso_, x, y, w, S(18), TRUE);
-    y += S(22);
-    MoveWindow(isoEdit_, x, y, w - (btnW * 2 + S(10)), btnH, TRUE);
-    MoveWindow(btnBrowse_, x + w - (btnW * 2 + S(10)), y, btnW, btnH, TRUE);
-    MoveWindow(btnDetect_, x + w - btnW, y, btnW, btnH, TRUE);
-    y += btnH + S(10);
-    MoveWindow(isoStatus_, x, y, w, S(38), TRUE);
-    y += S(40);
-    MoveWindow(runnerStatus_, x, y, w, S(20), TRUE);
-    y += S(28);
-    const int playH = S(40);
-    MoveWindow(btnPlay_, x, y, S(178), playH, TRUE);
-    MoveWindow(btnBuild_, x + S(190), y, S(178), playH, TRUE);
-    MoveWindow(btnCancel_, x + S(380), y + S(4), S(168), S(32), TRUE);
-    y += playH + S(10);
-    MoveWindow(progress_, x, y, w, S(14), TRUE);
-    y += S(20);
-    MoveWindow(statusHome_, x, y, w, S(20), TRUE);
-    y += S(28);
-    MoveWindow(lblActivity_, x, y, w, S(18), TRUE);
-    y += S(21);
-    int logH = (ct + ch) - y;
-    if (logH < S(80)) logH = S(80);
-    MoveWindow(logHomeEdit_, x, y, w, logH, TRUE);
-}
+void App::initGraphics() {
+    fmt_ = std::make_unique<gd::StringFormat>(gd::StringFormat::GenericTypographic());
+    fmt_->SetFormatFlags(fmt_->GetFormatFlags() | gd::StringFormatFlagsNoWrap);
 
-void App::layoutConfig(int cl, int ct, int cw, int ch) {
-    (void)ch;
-    const int gap = S(16);
-    const int leftW = (cw - gap) / 2;
-    const int rightX = cl + leftW + gap;
-    const int rightW = cw - leftW - gap;
-    const int comboDropH = S(280);
-
-    // Grupo Vídeo
-    int gx = cl, gy = ct, gw = leftW;
-    MoveWindow(grpVideo_, gx, gy, gw, S(270), TRUE);
-    const int rowH = S(31);
-    const int row0 = gy + S(26);
-    const int lblX = gx + S(12), lblW = S(168);
-    const int ctlX = gx + S(180), ctlW = gw - S(192);
-    auto videoRow = [&](int idx, HWND lbl, HWND ctl) {
-        int ly = row0 + idx * rowH;
-        MoveWindow(lbl, lblX, ly + S(4), lblW, S(20), TRUE);
-        MoveWindow(ctl, ctlX, ly, ctlW, comboDropH, TRUE);
+    auto makeFam = [&](const wchar_t* name) -> std::unique_ptr<gd::FontFamily> {
+        auto f = std::make_unique<gd::FontFamily>(name);
+        if (f->GetLastStatus() != gd::Ok) f = std::make_unique<gd::FontFamily>(L"Segoe UI");
+        return f;
     };
-    videoRow(0, lblRenderer_, cbRenderer_);
-    videoRow(1, lblScale_, cbScale_);
-    videoRow(2, lblLook_, cbLook_);
-    videoRow(3, lblSharp2d_, cbSharp2d_);
-    videoRow(4, lblDeint_, cbDeinterlace_);
-    videoRow(5, lblPresent_, cbPresent_);
-    int chkY = row0 + 6 * rowH + S(2);
-    MoveWindow(chkFullscreen_, gx + S(14), chkY, gw - S(28), S(20), TRUE);
-    MoveWindow(chkWidescreen_, gx + S(14), chkY + S(22), gw - S(28), S(20), TRUE);
-
-    // Grupo Áudio
-    gx = rightX; gy = ct; gw = rightW;
-    MoveWindow(grpAudio_, gx, gy, gw, S(124), TRUE);
-    {
-        int ly = gy + S(26);
-        int lblW2 = S(70);
-        int valW = S(48);
-        MoveWindow(lblVolume_, gx + S(12), ly + S(6), lblW2, S(20), TRUE);
-        int tbX = gx + S(12) + lblW2 + S(4);
-        int tbW = gw - S(12) - lblW2 - S(4) - valW - S(14);
-        MoveWindow(trackVolume_, tbX, ly, tbW, S(28), TRUE);
-        MoveWindow(lblVolumeValue_, gx + gw - S(12) - valW, ly + S(6), valW, S(20), TRUE);
-        MoveWindow(chkMute_, gx + S(14), ly + S(34), gw - S(28), S(20), TRUE);
-        MoveWindow(chkMuteBg_, gx + S(14), ly + S(56), gw - S(28), S(20), TRUE);
+    famUi_ = makeFam(L"Segoe UI");
+    famMono_ = makeFam(L"Consolas");
+    {   // Segoe UI Black deixa o título com mais impacto; se não existir, usa Segoe UI.
+        auto black = std::make_unique<gd::FontFamily>(L"Segoe UI Black");
+        if (black->GetLastStatus() == gd::Ok) famHero_ = std::move(black);
+        else famHero_ = nullptr;
     }
 
-    // Grupo Avançado
-    gy = ct + S(134);
-    MoveWindow(grpAdv_, gx, gy, gw, S(136), TRUE);
-    {
-        const int lblW2 = S(168);
-        const int cX = gx + S(180), cW = gw - S(192);
-        auto advRow = [&](int idx, HWND lbl, HWND ctl) {
-            int ly = gy + S(26) + idx * rowH;
-            MoveWindow(lbl, gx + S(12), ly + S(4), lblW2, S(20), TRUE);
-            MoveWindow(ctl, cX, ly, cW, comboDropH, TRUE);
-        };
-        advRow(0, lblRunAhead_, cbRunAhead_);
-        advRow(1, lblEeSpeed_, cbEeSpeed_);
-        advRow(2, lblLanguage_, cbLanguage_);
-    }
-
-    // Grupo Arquivos
-    gy = ct + S(280);
-    MoveWindow(grpFiles_, cl, gy, cw, S(120), TRUE);
-    {
-        int bx = cl + S(12), by = gy + S(26);
-        MoveWindow(btnSave_, bx, by, S(172), S(30), TRUE);
-        MoveWindow(btnOpenKeys_, bx + S(182), by, S(132), S(30), TRUE);
-        MoveWindow(btnReset_, bx + S(324), by, S(160), S(30), TRUE);
-        MoveWindow(lblHint_, cl + S(12), by + S(40), cw - S(24), S(20), TRUE);
-        MoveWindow(lblConfirm_, cl + S(12), by + S(64), cw - S(24), S(20), TRUE);
-    }
+    auto mk = [&](gd::FontFamily* fam, float px, int style) {
+        return std::make_unique<gd::Font>(fam, px, style, gd::UnitPixel);
+    };
+    const int reg = gd::FontStyleRegular, bold = gd::FontStyleBold;
+    fTitleBar_ = mk(famUi_.get(), 10.4f, bold);
+    if (famHero_) fLogo_ = mk(famHero_.get(), 23.5f, reg);
+    else fLogo_ = mk(famUi_.get(), 23.5f, bold);
+    fSeal_ = mk(famUi_.get(), 9.0f, bold);
+    fHeaderSmall_ = mk(famUi_.get(), 9.1f, bold);
+    fHeaderValue_ = mk(famUi_.get(), 9.8f, bold);
+    fVersion_ = mk(famUi_.get(), 10.0f, bold);
+    fBtnBig_ = mk(famUi_.get(), 19.5f, bold);
+    fBtnMid_ = mk(famUi_.get(), 11.4f, bold);
+    fBtnSub_ = mk(famUi_.get(), 8.6f, reg);
+    if (famHero_) fHeroTitle_ = mk(famHero_.get(), 40.0f, reg);
+    else fHeroTitle_ = mk(famUi_.get(), 39.0f, bold);
+    fHeroSub_ = mk(famUi_.get(), 13.2f, bold);
+    fPill_ = mk(famUi_.get(), 8.5f, bold);
+    fPath_ = mk(famUi_.get(), 12.2f, reg);
+    fIsoStatus_ = mk(famUi_.get(), 10.2f, reg);
+    fNav_ = mk(famUi_.get(), 10.2f, bold);
+    fCardTitle_ = mk(famUi_.get(), 11.0f, bold);
+    fCardTag_ = mk(famUi_.get(), 8.3f, bold);
+    fTileTitle_ = mk(famUi_.get(), 11.0f, bold);
+    fTileSub_ = mk(famUi_.get(), 9.0f, reg);
+    fFieldLabel_ = mk(famUi_.get(), 8.7f, bold);
+    fCombo_ = mk(famUi_.get(), 11.3f, reg);
+    fBody_ = mk(famUi_.get(), 11.2f, reg);
+    fBodyBold_ = mk(famUi_.get(), 11.7f, bold);
+    fSmall_ = mk(famUi_.get(), 10.0f, reg);
+    fCapMini_ = mk(famUi_.get(), 8.5f, bold);
+    fTrack_ = mk(famUi_.get(), 11.6f, bold);
+    fUpdateBtn_ = mk(famUi_.get(), 9.2f, bold);
+    fLink_ = mk(famUi_.get(), 9.9f, bold);
+    fAct_ = mk(famUi_.get(), 10.2f, reg);
+    fMono_ = mk(famMono_.get(), 9.1f, reg);
+    fBullet_ = mk(famUi_.get(), 9.9f, reg);
+    fBadge_ = mk(famUi_.get(), 8.9f, bold);
 }
 
-void App::layoutLogs(int cl, int ct, int cw, int ch) {
-    (void)ch;
-    MoveWindow(lblLogs_, cl, ct + S(5), cw - S(500), S(20), TRUE);
-    const int bh = S(28);
-    MoveWindow(btnLogsOpenDir_, cl + cw - S(430), ct, S(150), bh, TRUE);
-    MoveWindow(btnLogsOpenGame_, cl + cw - S(272), ct, S(150), bh, TRUE);
-    MoveWindow(btnLogsClear_, cl + cw - S(112), ct, S(112), bh, TRUE);
-    int top = ct + S(38);
-    int h = (ct + ch) - top;
-    if (h < S(80)) h = S(80);
-    MoveWindow(logLogsEdit_, cl, top, cw, h, TRUE);
+bool App::loadHeroFromResource() {
+    HRSRC res = FindResourceW(hinst_, MAKEINTRESOURCEW(IDR_HERO), RT_RCDATA);
+    if (!res) return false;
+    HGLOBAL hres = LoadResource(hinst_, res);
+    const DWORD sz = SizeofResource(hinst_, res);
+    const void* ptr = hres ? LockResource(hres) : nullptr;
+    if (!ptr || sz == 0) return false;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sz);
+    if (!mem) return false;
+    void* dst = GlobalLock(mem);
+    if (!dst) { GlobalFree(mem); return false; }
+    std::memcpy(dst, ptr, sz);
+    GlobalUnlock(mem);
+    IStream* st = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(mem, TRUE, &st)) || !st) { GlobalFree(mem); return false; }
+    auto bmp = std::unique_ptr<gd::Bitmap>(gd::Bitmap::FromStream(st));
+    if (!bmp || bmp->GetLastStatus() != gd::Ok || bmp->GetWidth() == 0) { st->Release(); return false; }
+    hero_ = std::move(bmp);
+    heroStream_ = st;
+    return true;
 }
 
-void App::layoutAbout(int cl, int ct, int cw, int ch) {
-    int h = ch;
-    if (h < S(80)) h = S(80);
-    MoveWindow(aboutEdit_, cl, ct, cw, h, TRUE);
+bool App::loadHeroFromFile(const std::wstring& path) {
+    if (!fileExists(path)) return false;
+    auto bmp = std::make_unique<gd::Bitmap>(path.c_str());
+    if (!bmp || bmp->GetLastStatus() != gd::Ok || bmp->GetWidth() == 0) return false;
+    hero_ = std::move(bmp);
+    return true;
+}
+
+void App::loadHero() {
+    if (loadHeroFromResource()) return;
+    const std::wstring root = parentDir(exePath_);
+    if (loadHeroFromFile(joinPath(root, L"launcher\\art\\hero.png"))) return;
+    loadHeroFromFile(joinPath(root, L"art\\hero.png"));
 }
 
 // ---------------------------------------------------------------------------
-// Configuração <-> UI
+// Layout, áreas clicáveis, combos e popup
 // ---------------------------------------------------------------------------
-void App::fillScaleCombo(int rendererIdx, int want) {
-    if (!cbScale_) return;
-    int maxScale = (rendererIdx == 1) ? 8 : 4;
-    SendMessageW(cbScale_, CB_RESETCONTENT, 0, 0);
-    for (int s = 1; s <= maxScale; ++s) {
-        std::wstring label = std::to_wstring(s) + L"x";
-        int idx = (int)SendMessageW(cbScale_, CB_ADDSTRING, 0, (LPARAM)label.c_str());
-        SendMessageW(cbScale_, CB_SETITEMDATA, idx, (LPARAM)s);
+gd::RectF App::comboRect(int id) const {
+    switch (id) {
+        case CB_RENDERER: return gd::RectF(kInnerL, 232, kColW, 30);
+        case CB_SCALE: return gd::RectF(kCol2X, 232, kColW, 30);
+        case CB_LOOK: return gd::RectF(kInnerL, 282, kColW, 30);
+        case CB_SHARP2D: return gd::RectF(kCol2X, 282, kColW, 30);
+        case CB_PRESENT: return gd::RectF(kInnerL, 332, kColW, 30);
+        case CB_DEINT: return gd::RectF(kCol2X, 332, kColW, 30);
+        case CB_SKILL: return gd::RectF(kInnerL, 466, 132, 30);
+        default: return gd::RectF(0, 0, 0, 0);
     }
-    int clamped = std::clamp(want, 1, maxScale);
-    SendMessageW(cbScale_, CB_SETCURSEL, clamped - 1, 0);
 }
 
-int App::scaleFromCombo() {
-    if (!cbScale_) return 1;
-    int sel = (int)SendMessageW(cbScale_, CB_GETCURSEL, 0, 0);
-    if (sel < 0) return 1;
-    LRESULT d = SendMessageW(cbScale_, CB_GETITEMDATA, sel, 0);
-    return (d >= 1 && d <= 8) ? (int)d : 1;
-}
-
-void App::fillEeSpeedCombo(int selected) {
-    if (!cbEeSpeed_) return;
-    HWND cb = cbEeSpeed_;
-    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
-    customEeValue_.clear();
-    std::wstring want = std::to_wstring(selected);
-    int selectedIdx = -1;
-    for (int i = 0; i < countOf(kEeSpeeds); ++i) {
-        int idx = (int)SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)kEeSpeeds[i].label);
-        SendMessageW(cb, CB_SETITEMDATA, idx, (LPARAM)i);
-        if (want == kEeSpeeds[i].value) selectedIdx = idx;
+std::wstring App::updateButtonLabel() const {
+    if (updateChecking_) return L"VERIFICANDO…";
+    if (updateAvailable_) {
+        std::wstring tag = updateTag_;
+        if (!tag.empty() && (tag[0] == L'v' || tag[0] == L'V')) tag.erase(0, 1);
+        return tag.empty() ? L"BAIXAR" : (L"BAIXAR v" + tag);
     }
-    if (selectedIdx < 0) {
-        customEeValue_ = want;
-        std::wstring label = want + L"% (personalizado)";
-        int idx = (int)SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)label.c_str());
-        SendMessageW(cb, CB_SETITEMDATA, idx, (LRESULT)countOf(kEeSpeeds));
-        selectedIdx = idx;
+    return L"BUSCAR ATUALIZAÇÕES";
+}
+
+std::wstring App::updateStateLabel() const {
+    if (updateChecking_) return L"VERIFICANDO ATUALIZAÇÕES…";
+    if (updateAvailable_) return L"ATUALIZAÇÃO DISPONÍVEL: " + updateTag_;
+    if (updateFailed_) return L"SEM CONEXÃO COM O GITHUB";
+    if (updateOk_) return L"VERSÃO ATUALIZADA";
+    if (!cfg_.autoUpdate) return L"VERSÃO " + std::wstring(kLauncherVersion) + L" · BETA";
+    return L"AGUARDANDO VERIFICAÇÃO";
+}
+
+std::wstring App::updateStatusText() const {
+    if (updateChecking_) return L"Verificando atualizações no GitHub…";
+    if (updateAvailable_) {
+        return L"Nova versão " + updateTag_ + L" disponível no GitHub — use \"" + updateButtonLabel() + L"\" para abrir.";
     }
-    SendMessageW(cb, CB_SETCURSEL, selectedIdx, 0);
-}
-
-void App::updateVolumeLabel() {
-    if (!trackVolume_ || !lblVolumeValue_) return;
-    int pos = (int)SendMessageW(trackVolume_, TBM_GETPOS, 0, 0);
-    SetWindowTextW(lblVolumeValue_, (std::to_wstring(pos) + L"%").c_str());
-}
-
-void App::applyConfigToUi(const Config& cIn) {
-    Config c = cIn;
-    normalizeConfig(c);
-    suppressIsoChange_ = true;
-    SetWindowTextW(isoEdit_, c.iso.c_str());
-    suppressIsoChange_ = false;
-
-    selectComboOption(cbRenderer_, kRenderers, countOf(kRenderers), c.renderer);
-    int ridx = (int)SendMessageW(cbRenderer_, CB_GETCURSEL, 0, 0);
-    fillScaleCombo(ridx, c.scale);
-    selectComboOption(cbLook_, kLooks, countOf(kLooks), c.look);
-    selectComboOption(cbSharp2d_, kSharp2d, countOf(kSharp2d), c.sharp2d);
-    selectComboOption(cbDeinterlace_, kDeinterlace, countOf(kDeinterlace), c.deinterlace);
-    selectComboOption(cbPresent_, kPresent, countOf(kPresent), c.presentMode);
-    selectComboOption(cbRunAhead_, kRunAhead, countOf(kRunAhead), std::to_wstring(c.runAhead));
-    fillEeSpeedCombo(c.eeSpeed);
-    selectComboOption(cbLanguage_, kLanguages, countOf(kLanguages), c.language);
-
-    CheckDlgButton(hwnd_, IDC_CFG_WIDESCREEN, c.widescreen ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(hwnd_, IDC_CFG_FULLSCREEN, c.fullscreen ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(hwnd_, IDC_CFG_MUTE, c.mute ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(hwnd_, IDC_CFG_MUTE_BG, c.muteBackground ? BST_CHECKED : BST_UNCHECKED);
-    SendMessageW(trackVolume_, TBM_SETPOS, TRUE, c.volume);
-    updateVolumeLabel();
-    if (lblConfirm_) SetWindowTextW(lblConfirm_, L"");
-}
-
-Config App::readUiConfig() {
-    Config c = cfg_;
-    c.iso = trim(windowText(isoEdit_));
-    c.renderer = comboOptionValue(cbRenderer_, kRenderers, countOf(kRenderers));
-    c.scale = scaleFromCombo();
-    c.widescreen = IsDlgButtonChecked(hwnd_, IDC_CFG_WIDESCREEN) == BST_CHECKED;
-    c.fullscreen = IsDlgButtonChecked(hwnd_, IDC_CFG_FULLSCREEN) == BST_CHECKED;
-    c.look = comboOptionValue(cbLook_, kLooks, countOf(kLooks));
-    c.sharp2d = comboOptionValue(cbSharp2d_, kSharp2d, countOf(kSharp2d));
-    c.deinterlace = comboOptionValue(cbDeinterlace_, kDeinterlace, countOf(kDeinterlace));
-    c.presentMode = comboOptionValue(cbPresent_, kPresent, countOf(kPresent));
-    c.volume = (int)SendMessageW(trackVolume_, TBM_GETPOS, 0, 0);
-    c.mute = IsDlgButtonChecked(hwnd_, IDC_CFG_MUTE) == BST_CHECKED;
-    c.muteBackground = IsDlgButtonChecked(hwnd_, IDC_CFG_MUTE_BG) == BST_CHECKED;
-    c.runAhead = _wtoi(comboOptionValue(cbRunAhead_, kRunAhead, countOf(kRunAhead)).c_str());
-    int eeSel = (int)SendMessageW(cbEeSpeed_, CB_GETCURSEL, 0, 0);
-    if (eeSel >= 0 && (LRESULT)SendMessageW(cbEeSpeed_, CB_GETITEMDATA, eeSel, 0) == (LRESULT)countOf(kEeSpeeds))
-        c.eeSpeed = _wtoi(customEeValue_.c_str());
-    else
-        c.eeSpeed = _wtoi(comboOptionValue(cbEeSpeed_, kEeSpeeds, countOf(kEeSpeeds)).c_str());
-    c.language = comboOptionValue(cbLanguage_, kLanguages, countOf(kLanguages));
-    normalizeConfig(c);
-    return c;
-}
-
-void App::refreshIsoStatus() {
-    if (!isoStatus_) return;
-    std::wstring path = trim(windowText(isoEdit_));
-    lastIso_ = validateIso(path);
-    if (lastIso_.valid) {
-        std::wstring t = L"ISO válida · 10.000 Bullets · " + lastIso_.serial + L" · " + (lastIso_.vmode.empty() ? L"VMODE não informado" : lastIso_.vmode);
-        if (!lastIso_.version.empty()) t += L" · VER " + lastIso_.version;
-        t += L" · " + formatBytes(lastIso_.sizeBytes);
-        if (!lastIso_.volumeId.empty()) t += L" · volume \"" + lastIso_.volumeId + L"\"";
-        isoState_ = 1;
-        isoStatusText_ = t;
-    } else {
-        isoState_ = 2;
-        isoStatusText_ = lastIso_.error.empty() ? L"ISO inválida." : lastIso_.error;
+    if (updateFailed_) {
+        return L"Não foi possível falar com o GitHub" + (updateError_.empty() ? L"." : (L": " + updateError_));
     }
-    SetWindowTextW(isoStatus_, isoStatusText_.c_str());
-    refreshRunnerStatus();
-    InvalidateRect(isoStatus_, nullptr, TRUE);
+    if (updateOk_) return L"Você está na versão mais recente (" + std::wstring(kLauncherVersion) + L").";
+    return L"Verificação automática desligada — use o botão para buscar atualizações.";
 }
 
-void App::refreshRunnerStatus() {
-    if (!runnerStatus_) return;
-    Paths p = paths_;
-    if (lastIso_.valid) {
-        std::wstring elf = elfPathFor(p, lastIso_);
-        bool runner = fileExists(p.runnerExe);
-        bool elfOk = !elf.empty() && fileExists(elf);
-        runnerReady_ = runner && elfOk;
-        if (runnerReady_) {
-            runnerState_ = 1;
-            runnerStatusText_ = L"Port compilado: " + p.runnerExe;
-        } else if (runner) {
-            runnerState_ = 2;
-            runnerStatusText_ = L"Runner encontrado, mas o executável do jogo ainda não foi extraído da ISO — use \"Preparar / Compilar\".";
-        } else {
-            runnerState_ = 2;
-            runnerStatusText_ = L"Port ainda não compilado para esta ISO — clique em \"Preparar / Compilar\".";
+std::wstring App::lastPlayedValue() const {
+    if (cfg_.lastPlayed <= 0) return L"—";
+    const std::time_t now = std::time(nullptr);
+    std::time_t last = (std::time_t)cfg_.lastPlayed;
+    if (last > now) last = now;
+    std::tm lt{}, nt{};
+    if (std::tm* p = std::localtime(&last)) lt = *p; else return L"—";
+    if (std::tm* p = std::localtime(&now)) nt = *p; else return L"—";
+    lt.tm_hour = lt.tm_min = lt.tm_sec = 0; lt.tm_isdst = -1;
+    nt.tm_hour = nt.tm_min = nt.tm_sec = 0; nt.tm_isdst = -1;
+    const std::time_t ld = std::mktime(&lt), nd = std::mktime(&nt);
+    if (ld == (std::time_t)-1 || nd == (std::time_t)-1) return L"—";
+    const long long days = (long long)std::llround(std::difftime(nd, ld) / 86400.0);
+    if (days <= 0) return L"HOJE";
+    if (days == 1) return L"ONTEM";
+    if (days <= 30) return L"HÁ " + std::to_wstring(days) + L" DIAS";
+    wchar_t buf[24];
+    swprintf(buf, 24, L"%02d/%02d/%04d", (int)lt.tm_mday, (int)(lt.tm_mon + 1), (int)(lt.tm_year + 1900));
+    return buf;
+}
+
+std::wstring App::playTimeLabel() const {
+    const long long s = std::max(0LL, cfg_.playSeconds);
+    if (s < 60) return s > 0 ? L"< 1 min" : L"0 min";
+    const long long min = s / 60;
+    if (min < 60) return std::to_wstring(min) + L" min";
+    const long long h = min / 60, r = min % 60;
+    if (h >= 100) return std::to_wstring(h) + L" h";
+    return std::to_wstring(h) + L" h " + std::to_wstring(r) + L" min";
+}
+
+App::UpdateRow App::updateRowLayout(gd::Graphics& g) {
+    Painter p{g, fmt_.get()};
+    UpdateRow r;
+    const float bw = std::max(172.0f, p.width(*fUpdateBtn_, updateButtonLabel()) + 34.0f);
+    r.btn = gd::RectF(kInnerL, 604, bw, 30);
+    const std::wstring link = L"Abrir no GitHub ↗";
+    r.linkW = p.width(*fLink_, link);
+    r.linkX = kInnerR - r.linkW;
+    r.labelW = p.width(*fSmall_, L"Atualizações automáticas");
+    r.swX = r.btn.X + r.btn.Width + 18.0f;
+    r.labelX = r.swX + 34.0f + 8.0f;
+    return r;
+}
+
+std::vector<App::Badge> App::badgeLayout(gd::Graphics& g) {
+    Painter p{g, fmt_.get()};
+    std::vector<Badge> out;
+    float x = 24.0f;
+    auto add = [&](const std::wstring& text, unsigned dot, int act) {
+        const float w = 22.0f + p.width(*fBadge_, text) + 12.0f;
+        out.push_back(Badge{x, kFooterBadgeY, w, kFooterBadgeH, text, dot, act});
+        x += w + 8.0f;
+    };
+    add(L"PC RECOMPILATION", kRedHi, ACT_NONE);
+    add(L"PORT NATIVO PC", kGreen, ACT_NONE);
+    if (cfg_.iso.empty()) add(L"ISO PENDENTE", kAmber, ACT_NONE);
+    else if (lastIso_.valid) add(L"ISO OK · " + lastIso_.serial, kGreen, ACT_NONE);
+    else add(L"ISO INVÁLIDA", 0xFF6B6B, ACT_NONE);
+    add(L"TEMPO DE JOGO: " + playTimeLabel(), kGold, ACT_NONE);
+    add(L"SAVES: " + formatBytes(savesBytes_), 0x8E9AAB, ACT_NONE);
+    const std::wstring gh = L"GITHUB  ↗";
+    const float gw = 22.0f + p.width(*fBadge_, gh) + 12.0f;
+    out.push_back(Badge{kPanelR - gw, kFooterBadgeY, gw, kFooterBadgeH, gh, kSteelHi, ACT_OPEN_REPO_BADGE});
+    return out;
+}
+
+void App::buildHots(gd::Graphics& g) {
+    hots_.clear();
+    auto add = [&](int act, float x, float y, float w, float h) { hots_.push_back(Hot{act, x, y, w, h}); };
+    add(ACT_MINIMIZE, kW - 132, 0, 44, kTitleH);
+    add(ACT_MAXIMIZE, kW - 88, 0, 44, kTitleH);
+    add(ACT_CLOSE, kW - 44, 0, 44, kTitleH);
+
+    if (!buildRunning_) add(ACT_PLAY, kPlayX, kBtnY, kPlayW, kBtnH);
+    if (buildRunning_) add(ACT_CANCEL_BUILD, kBuildX, kBtnY, kBuildW, kBtnH);
+    else if (!gameRunning_) add(ACT_BUILD, kBuildX, kBtnY, kBuildW, kBtnH);
+
+    if (!buildRunning_ && !gameRunning_) {
+        add(ACT_BROWSE_ISO, 335, 702, 128, 34);
+        add(ACT_DETECT_ISO, 470, 702, 72, 34);
+    }
+
+    add(ACT_TOGGLE_FAST, 596, 166, 194, 44);
+    add(ACT_TOGGLE_PC, 801, 166, 194, 44);
+    add(ACT_TOGGLE_XBOX, 1006, 166, 194, 44);
+    for (int i = 0; i < CB_COUNT; ++i) {
+        const gd::RectF r = comboRect(i);
+        add(ACT_COMBO_BASE + i, r.X, r.Y, r.Width, r.Height);
+    }
+    add(ACT_TOGGLE_WIDE, 596, 370, 194, 32);
+    add(ACT_TOGGLE_FULL, 801, 370, 194, 32);
+    add(ACT_TOGGLE_MUSIC, 1006, 370, 194, 32);
+
+    if (cfg_.music && musicCount_.load() > 1) {
+        add(ACT_TRACK_PREV, 1104, 466, 26, 30);
+        add(ACT_TRACK_NEXT, 1170, 466, 26, 30);
+    }
+
+    const UpdateRow ur = updateRowLayout(g);
+    add(ACT_TOGGLE_AUTO_UPDATE, ur.swX - 2, 606, 34 + 8 + ur.labelW + 6, 26);
+    if (!updateChecking_) add(ACT_CHECK_UPDATE, ur.btn.X, ur.btn.Y, ur.btn.Width, ur.btn.Height);
+    add(ACT_OPEN_REPO, ur.linkX - 6, 604, ur.linkW + 12, 30);
+    add(ACT_OPEN_LOGS, kInnerR - 82, 772, 86, 22);
+
+    const std::vector<Badge> badges = badgeLayout(g);
+    for (const Badge& b : badges)
+        if (b.act != ACT_NONE) add(b.act, b.x, b.y, b.w, b.h);
+}
+
+int App::hotAt(float x, float y) const {
+    for (size_t i = hots_.size(); i-- > 0;) {
+        const Hot& h = hots_[i];
+        if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) return h.act;
+    }
+    return ACT_NONE;
+}
+
+void App::getComboOptions(int id, std::vector<Opt>& out, int& selected) const {
+    out.clear();
+    selected = 0;
+    auto fillFrom = [&](const Opt* opts, size_t n, const std::wstring& cur) {
+        for (size_t i = 0; i < n; ++i) out.push_back(opts[i]);
+        for (size_t i = 0; i < n; ++i) if (out[i].value == cur) { selected = (int)i; break; }
+    };
+    switch (id) {
+        case CB_RENDERER: fillFrom(kRenderers, sizeof(kRenderers) / sizeof(kRenderers[0]), cfg_.renderer); break;
+        case CB_SCALE: {
+            const int maxS = cfg_.renderer == L"classic" ? 4 : 8;
+            for (int i = 1; i <= maxS; ++i) {
+                Opt o;
+                o.label = i == 1 ? L"1x (nativa)" : (std::to_wstring(i) + L"x");
+                o.value = std::to_wstring(i);
+                out.push_back(o);
+            }
+            const int cur = std::clamp(cfg_.scale, 1, maxS);
+            selected = cur - 1;
+            break;
         }
+        case CB_LOOK: fillFrom(kLooks, sizeof(kLooks) / sizeof(kLooks[0]), cfg_.look); break;
+        case CB_SHARP2D: fillFrom(kSharp2d, sizeof(kSharp2d) / sizeof(kSharp2d[0]), cfg_.sharp2d); break;
+        case CB_PRESENT: fillFrom(kPresent, sizeof(kPresent) / sizeof(kPresent[0]), cfg_.presentMode); break;
+        case CB_DEINT: fillFrom(kDeinterlace, sizeof(kDeinterlace) / sizeof(kDeinterlace[0]), cfg_.deinterlace); break;
+        case CB_SKILL: {
+            std::vector<int> vals = {0, 1000, 5000, 10000, 50000, 99999, 999999};
+            const int cur = std::clamp(cfg_.skillPoints, 0, 999999);
+            if (std::find(vals.begin(), vals.end(), cur) == vals.end()) vals.push_back(cur);
+            std::sort(vals.begin(), vals.end());
+            for (int v : vals) {
+                Opt o;
+                if (v == 0) o.label = L"Desligado";
+                else if (v == 999999) o.label = L"+999.999 (máx.)";
+                else o.label = L"+" + fmtInt(v);
+                o.value = std::to_wstring(v);
+                out.push_back(o);
+            }
+            for (size_t i = 0; i < out.size(); ++i) if (out[i].value == std::to_wstring(cur)) { selected = (int)i; break; }
+            break;
+        }
+        default: break;
+    }
+}
+
+std::wstring App::comboCurrentLabel(int id) const {
+    std::vector<Opt> opts;
+    int sel = 0;
+    getComboOptions(id, opts, sel);
+    if (sel < 0 || sel >= (int)opts.size()) return L"";
+    return opts[(size_t)sel].label;
+}
+
+void App::applyComboValue(int id, const std::wstring& value) {
+    switch (id) {
+        case CB_RENDERER:
+            cfg_.renderer = value;
+            if (cfg_.renderer == L"classic" && cfg_.scale > 4) cfg_.scale = 4;
+            break;
+        case CB_SCALE: cfg_.scale = _wtoi(value.c_str()); break;
+        case CB_LOOK: cfg_.look = value; break;
+        case CB_SHARP2D: cfg_.sharp2d = value; break;
+        case CB_PRESENT: cfg_.presentMode = value; break;
+        case CB_DEINT: cfg_.deinterlace = value; break;
+        case CB_SKILL: cfg_.skillPoints = _wtoi(value.c_str()); break;
+        default: return;
+    }
+    normalizeConfig(cfg_);
+    onConfigChanged();
+}
+
+void App::closeCombo() {
+    if (openCombo_ < 0) return;
+    openCombo_ = -1;
+    popupHover_ = -1;
+    popupItems_.clear();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::updatePopupLayout(gd::Graphics& g) {
+    popupItems_.clear();
+    if (openCombo_ < 0) return;
+    std::vector<Opt> opts;
+    int sel = 0;
+    getComboOptions(openCombo_, opts, sel);
+    popupSel_ = sel;
+    const gd::RectF cr = comboRect(openCombo_);
+    const float w = std::max(cr.Width, 160.0f);
+    const float ih = 30.0f, pad = 6.0f;
+    const float h = (float)opts.size() * ih + pad * 2.0f;
+    float x = cr.X;
+    if (x + w > kW - 8) x = kW - 8 - w;
+    float y = cr.Y + cr.Height + 4.0f;
+    if (y + h > kH - 8) y = cr.Y - 4.0f - h;
+    if (y < 8) y = 8;
+    popupX_ = x; popupY_ = y; popupW_ = w; popupH_ = h;
+    if (popupHover_ >= (int)opts.size()) popupHover_ = -1;
+    for (size_t i = 0; i < opts.size(); ++i)
+        popupItems_.push_back(PopupItem{x + pad, y + pad + (float)i * ih, w - pad * 2.0f, ih, (int)i});
+    (void)g;
+}
+
+void App::openCombo(int id) {
+    if (openCombo_ == id) { closeCombo(); return; }
+    openCombo_ = id;
+    popupHover_ = -1;
+    hover_ = 0;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------------------
+// Pintura (GDI+, tudo em coordenadas lógicas com escala/deslocamento aplicados)
+// ---------------------------------------------------------------------------
+void App::paint() {
+    PAINTSTRUCT ps{};
+    HDC hdc = BeginPaint(hwnd_, &ps);
+    if (!hdc) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    const int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w > 0 && h > 0) {
+        if (!backBmp_ || backW_ != w || backH_ != h) {
+            backBmp_ = std::make_unique<gd::Bitmap>(w, h, PixelFormat32bppRGB);
+            backW_ = w; backH_ = h;
+        }
+        if (backBmp_ && backBmp_->GetLastStatus() == gd::Ok) {
+            {
+                gd::Graphics g(backBmp_.get());
+                paintAll(g);
+                g.Flush(gd::FlushIntentionSync);
+            }
+            // Copia o quadro pronto para a janela (GetHBITMAP evita o HDC "travado" do GDI+).
+            HBITMAP hbm = nullptr;
+            if (backBmp_->GetHBITMAP(gd::Color(0, 0, 0), &hbm) == gd::Ok && hbm) {
+                HDC mem = CreateCompatibleDC(hdc);
+                if (mem) {
+                    HGDIOBJ old = SelectObject(mem, hbm);
+                    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+                    SelectObject(mem, old);
+                    DeleteDC(mem);
+                }
+                DeleteObject(hbm);
+            }
+        }
+    }
+    EndPaint(hwnd_, &ps);
+}
+
+void App::paintAll(gd::Graphics& g) {
+    g.SetSmoothingMode(gd::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(gd::PixelOffsetModeHalf);
+    g.SetInterpolationMode(gd::InterpolationModeHighQualityBicubic);
+    g.SetTextRenderingHint(gd::TextRenderingHintClearTypeGridFit);
+    g.SetCompositingQuality(gd::CompositingQualityHighQuality);
+    g.Clear(col(0x05070A));
+    gd::Matrix m(scale_, 0, 0, scale_, offX_, offY_);
+    g.SetTransform(&m);
+
+    buildHots(g);
+    if (openCombo_ >= 0) updatePopupLayout(g);
+
+    Painter p{g, fmt_.get()};
+
+    // Fundo: aço escuro com brilho frio no topo direito e um leve calor vermelho na base.
+    {
+        gd::LinearGradientBrush bg(gd::RectF(0, 0, kW, kH), col(0x0C0F14), col(0x080A0E), gd::LinearGradientModeVertical);
+        fillRect(g, &bg, 0, 0, kW, kH);
+        gd::LinearGradientBrush glow(gd::RectF(580, kTitleH, 660, 430), col(0x243144, 120), col(0x243144, 0), gd::LinearGradientModeVertical);
+        fillRect(g, &glow, 580, kTitleH, 660, 430);
+        gd::LinearGradientBrush warm(gd::RectF(0, 600, 680, 260), col(0x7A1118, 0), col(0x7A1118, 48), gd::LinearGradientModeVertical);
+        fillRect(g, &warm, 0, 600, 680, 260);
+    }
+
+    drawTitleBar(g, p);
+    drawHeader(g, p);
+    drawHero(g, p);
+    drawCardOptim(g, p);
+    drawCardExtras(g, p);
+    drawCardUpdates(g, p);
+    drawFooterActivity(g, p);
+    drawFooterBadges(g, p);
+    if (openCombo_ >= 0) drawPopup(g, p);
+
+    gd::Pen frame(col(0x2A313B), 1.0f);
+    g.DrawRectangle(&frame, 0.5f, 0.5f, kW - 1.0f, kH - 1.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Desenho: barra de título, cabeçalho, herói e controles
+// ---------------------------------------------------------------------------
+void strokeRound(gd::Graphics& g, float x, float y, float w, float h, float r, const gd::Color& c, float lw = 1.0f) {
+    gd::GraphicsPath p;
+    makeRound(p, x + lw / 2.0f, y + lw / 2.0f, w - lw, h - lw, std::max(0.0f, r - lw / 2.0f));
+    gd::Pen pen(c, lw);
+    g.DrawPath(&pen, &p);
+}
+
+void App::drawTitleBar(gd::Graphics& g, Painter& p) {
+    gd::SolidBrush bg(col(0x07090C));
+    fillRect(g, &bg, 0, 0, kW, kTitleH);
+    if (iconBmp_) g.DrawImage(iconBmp_.get(), gd::RectF(14, 10, 16, 16));
+    const float cy = kTitleH / 2.0f;
+    p.textMid(38, cy, *fTitleBar_, col(0xCBD3DE), L"10,000 BULLETS - PC RECOMPILATION");
+    const float tw = p.width(*fTitleBar_, L"10,000 BULLETS - PC RECOMPILATION");
+    p.textMid(38 + tw + 12, cy + 0.3f, *fCapMini_, col(kFaint), L"v" + std::wstring(kLauncherVersion));
+
+    struct TBtn { int act; float x; };
+    const TBtn btns[3] = {{ACT_MINIMIZE, kW - 132}, {ACT_MAXIMIZE, kW - 88}, {ACT_CLOSE, kW - 44}};
+    for (const TBtn& b : btns) {
+        const bool hov = hover_ == b.act && pressed_ != b.act;
+        const bool prs = pressed_ == b.act;
+        if (hov) { gd::SolidBrush sb(b.act == ACT_CLOSE ? col(0xD8232A) : col(0x1B212A)); fillRect(g, &sb, b.x, 0, 44, kTitleH - 1); }
+        if (prs) { gd::SolidBrush sb(b.act == ACT_CLOSE ? col(0xB0181F) : col(0x252D38)); fillRect(g, &sb, b.x, 0, 44, kTitleH - 1); }
+    }
+    auto glyphColor = [&](int act) {
+        if (act == ACT_CLOSE && hover_ == ACT_CLOSE) return col(0xFFFFFF);
+        if (hover_ == act) return col(0xF2F5F8);
+        return col(0xB4BECB);
+    };
+    {
+        gd::Pen pen(glyphColor(ACT_MINIMIZE), 1.3f);
+        const float x = kW - 132 + 15.0f;
+        g.DrawLine(&pen, x, 18.5f, x + 13.0f, 18.5f);
+    }
+    {
+        gd::Pen pen(glyphColor(ACT_MAXIMIZE), 1.3f);
+        const float x = kW - 88 + 16.0f;
+        if (!maximized_) {
+            g.DrawRectangle(&pen, x, 12.5f, 11.0f, 11.0f);
+        } else {
+            g.DrawRectangle(&pen, x + 2.5f, 11.5f, 8.5f, 8.5f);
+            g.DrawRectangle(&pen, x, 14.0f, 8.5f, 8.5f);
+        }
+    }
+    {
+        gd::Pen pen(glyphColor(ACT_CLOSE), 1.35f);
+        const float cx = kW - 22.0f, my = 17.5f;
+        g.DrawLine(&pen, cx - 5.0f, my - 5.0f, cx + 5.0f, my + 5.0f);
+        g.DrawLine(&pen, cx - 5.0f, my + 5.0f, cx + 5.0f, my - 5.0f);
+    }
+    gd::Pen line(col(0x1C222B), 1.0f);
+    g.DrawLine(&line, 0.0f, kTitleH - 0.5f, kW, kTitleH - 0.5f);
+}
+
+void App::drawIcon(gd::Graphics& g, int icon, float cx, float cy, const gd::Color& c) {
+    gd::Pen pen(c, 1.35f);
+    pen.SetLineJoin(gd::LineJoinRound);
+    if (icon == 0) {
+        // Três "sliders" (otimizações)
+        for (int i = -1; i <= 1; ++i) {
+            const float y = cy + (float)i * 4.6f;
+            g.DrawLine(&pen, cx - 6.5f, y, cx + 6.5f, y);
+            const float kx = cx + (i == -1 ? -2.5f : (i == 0 ? 3.0f : -1.0f));
+            gd::SolidBrush knob(col(0x171C24));
+            g.FillEllipse(&knob, kx - 2.1f, y - 2.1f, 4.2f, 4.2f);
+            g.DrawEllipse(&pen, kx - 2.1f, y - 2.1f, 4.2f, 4.2f);
+        }
+    } else if (icon == 1) {
+        // Losango/estrela (extras e progresso)
+        gd::PointF pts[4] = {gd::PointF(cx, cy - 7.0f), gd::PointF(cx + 7.0f, cy), gd::PointF(cx, cy + 7.0f), gd::PointF(cx - 7.0f, cy)};
+        g.DrawPolygon(&pen, pts, 4);
+        gd::SolidBrush dot(c);
+        g.FillEllipse(&dot, cx - 1.6f, cy - 1.6f, 3.2f, 3.2f);
     } else {
-        runnerReady_ = false;
-        runnerState_ = 0;
-        runnerStatusText_ = L"Selecione uma ISO válida para verificar se o port já foi compilado.";
+        // Globo (GitHub/comunidade)
+        g.DrawEllipse(&pen, cx - 7.0f, cy - 7.0f, 14.0f, 14.0f);
+        g.DrawEllipse(&pen, cx - 3.2f, cy - 7.0f, 6.4f, 14.0f);
+        g.DrawLine(&pen, cx - 7.0f, cy, cx + 7.0f, cy);
+        g.DrawLine(&pen, cx - 6.1f, cy - 3.6f, cx + 6.1f, cy - 3.6f);
+        g.DrawLine(&pen, cx - 6.1f, cy + 3.6f, cx + 6.1f, cy + 3.6f);
     }
-    SetWindowTextW(runnerStatus_, runnerStatusText_.c_str());
-    InvalidateRect(runnerStatus_, nullptr, TRUE);
 }
 
-void App::setHomeStatus(const std::wstring& s) {
-    if (statusHome_) SetWindowTextW(statusHome_, s.c_str());
-}
-
-void App::setIsoTextAndPersist(const std::wstring& iso) {
-    suppressIsoChange_ = true;
-    SetWindowTextW(isoEdit_, iso.c_str());
-    suppressIsoChange_ = false;
-    refreshIsoStatus();
-    Config c = readUiConfig();
-    cfg_ = c;
-    saveConfig(paths_.configPath, c);
-}
-
-void App::updateControls() {
-    if (!btnPlay_) return;
-    const wchar_t* playText = gameRunning_ ? L"Encerrar jogo" : (buildRunning_ ? L"Compilando..." : L"Jogar");
-    SetWindowTextW(btnPlay_, playText);
-    EnableWindow(btnPlay_, !buildRunning_);
-    EnableWindow(btnBuild_, !buildRunning_ && !gameRunning_);
-    EnableWindow(btnCancel_, buildRunning_);
-    EnableWindow(btnBrowse_, !buildRunning_);
-    EnableWindow(btnDetect_, !buildRunning_);
-    EnableWindow(isoEdit_, !buildRunning_);
-    if (progress_) {
-        SendMessageW(progress_, PBM_SETMARQUEE, buildRunning_ ? TRUE : FALSE, 0);
-        if (!buildRunning_) SendMessageW(progress_, PBM_SETPOS, 0, 0);
+void App::drawHeader(gd::Graphics& g, Painter& p) {
+    gd::LinearGradientBrush hb(gd::RectF(0, kHeaderY, kW, kHeaderH), col(0x12161C), col(0x0B0E12), gd::LinearGradientModeVertical);
+    fillRect(g, &hb, 0, kHeaderY, kW, kHeaderH);
+    gd::Pen hsep(col(0x242B35), 1.0f);
+    g.DrawLine(&hsep, 0.0f, kHeaderY + kHeaderH - 0.5f, kW, kHeaderY + kHeaderH - 0.5f);
+    {
+        gd::LinearGradientBrush accent(gd::RectF(24, kHeaderY + kHeaderH - 3.4f, 96, 2.4f), col(kRedHi, 230), col(kRedHi, 0), gd::LinearGradientModeHorizontal);
+        fillRect(g, &accent, 24, kHeaderY + kHeaderH - 3.4f, 96, 2.4f);
     }
-    InvalidateRect(btnPlay_, nullptr, TRUE);
+
+    // Logotipo em duas linhas (arte tipográfica própria, sem arte oficial do jogo)
+    p.text(30.0f, 38.5f, *fLogo_, col(kText), L"10.000");
+    p.text(30.0f, 63.5f, *fLogo_, col(kText), L"BULLETS");
+    const float logoW = std::max(p.width(*fLogo_, L"10.000"), p.width(*fLogo_, L"BULLETS"));
+
+    // Selo vermelho "PC RECOMPILATION vX"
+    const std::wstring seal = L"PC RECOMPILATION  v" + std::wstring(kLauncherVersion);
+    const float sealW = p.width(*fSeal_, seal) + 22.0f;
+    const float sealX = 30.0f + logoW + 18.0f, sealY = 65.0f, sealH = 21.0f;
+    fillChamferGrad(g, sealX, sealY, sealW, sealH, 4.0f, col(0xE4363C), col(0xA8161D));
+    strokeChamfer(g, sealX, sealY, sealW, sealH, 4.0f, col(0xFF7A7E, 95), 1.0f);
+    p.textCentered(sealX + sealW / 2.0f, sealY + sealH / 2.0f, *fSeal_, col(0xFFFFFF), seal);
+
+    // Divisor e informações de estado
+    const float divX = sealX + sealW + 24.0f;
+    gd::Pen div(col(0x28303B), 1.0f);
+    g.DrawLine(&div, divX, 51.0f, divX, 103.0f);
+    const float infoX = divX + 20.0f;
+    {
+        const std::wstring pre = L"ÚLTIMA JOGADA: ";
+        p.textMid(infoX, 60.0f, *fHeaderSmall_, col(kMuted), pre);
+        const float pw = p.width(*fHeaderSmall_, pre);
+        const std::wstring val = lastPlayedValue();
+        p.textMid(infoX + pw + 3.0f, 60.0f, *fHeaderValue_, col(cfg_.lastPlayed > 0 ? kText : kTextDim), val);
+    }
+    {
+        unsigned sc = kMuted;
+        if (updateChecking_) sc = 0x9FB6D6;
+        else if (updateAvailable_) sc = kAmber;
+        else if (updateFailed_) sc = 0xFF7B7F;
+        else if (updateOk_) sc = kGreen;
+        gd::SolidBrush dot(col(sc));
+        g.FillEllipse(&dot, infoX - 1.0f, 78.9f, 6.0f, 6.0f);
+        const float maxW = std::max(80.0f, kBuildX - 16.0f - (infoX + 13.0f));
+        p.textMid(infoX + 13.0f, 82.0f, *fVersion_, col(sc), p.fit(*fVersion_, updateStateLabel(), maxW));
+    }
+
+    // Botão principal: JOGAR / ENCERRAR JOGO / COMPILANDO…
+    {
+        const float x = kPlayX, y = kBtnY, w = kPlayW, h = kBtnH;
+        if (buildRunning_) {
+            fillChamferGrad(g, x, y, w, h, 10.0f, col(0x1D232C), col(0x11151A));
+            strokeChamfer(g, x, y, w, h, 10.0f, col(0x343D49), 1.1f);
+            const int dots = animTick_ % 4;
+            const std::wstring label = L"COMPILANDO" + std::wstring((size_t)dots, L'.');
+            p.textCentered(x + w / 2.0f, y + h / 2.0f - 2.0f, *fBtnMid_, col(0xB4BECC), label);
+            const float frac = (float)((animTick_ % 24) + 1) / 24.0f;
+            fillRound(g, x + 16.0f, y + h - 11.0f, w - 32.0f, 3.0f, 1.5f, col(0x262E39));
+            fillRound(g, x + 16.0f, y + h - 11.0f, (w - 32.0f) * frac, 3.0f, 1.5f, col(kRedHi));
+        } else {
+            const bool hov = hover_ == ACT_PLAY && pressed_ != ACT_PLAY;
+            const bool prs = pressed_ == ACT_PLAY;
+            if (hov) fillChamfer(g, x - 2.0f, y - 1.0f, w + 4.0f, h + 3.0f, 11.0f, col(kRedHi, 34));
+            fillChamfer(g, x + 1.0f, y + 3.0f, w, h, 10.0f, col(0x000000, 110));
+            const gd::Color c1 = prs ? col(0xB01A21) : hov ? col(0xF34B50) : col(0xE23239);
+            const gd::Color c2 = prs ? col(0x7E1118) : hov ? col(0xC01E25) : col(0xB21820);
+            fillChamferGrad(g, x, y, w, h, 10.0f, c1, c2);
+            gd::Pen hl(col(0xFFFFFF, prs ? 26 : 62), 1.0f);
+            g.DrawLine(&hl, x + 13.0f, y + 1.7f, x + w - 13.0f, y + 1.7f);
+            strokeChamfer(g, x, y, w, h, 10.0f, col(hov ? 0xFFB0B3 : 0xFF7E82, 130), 1.2f);
+            strokeChamferInset(g, x, y, w, h, 10.0f, 3.0f, col(0x4A0C10, 90), 1.0f);
+
+            const bool red = gameRunning_;
+            const std::wstring label = red ? L"ENCERRAR JOGO" : L"JOGAR";
+            const float tw = p.width(*fBtnBig_, label);
+            const float iconW = 12.0f, gap = 9.0f;
+            const float total = iconW + gap + tw;
+            const float sx = x + (w - total) / 2.0f, cy = y + h / 2.0f;
+            if (red) {
+                fillRound(g, sx, cy - 5.5f, 11.0f, 11.0f, 2.0f, col(0xFFFFFF));
+            } else {
+                gd::PointF tri[3] = {gd::PointF(sx + 1.0f, cy - 7.0f), gd::PointF(sx + 12.0f, cy), gd::PointF(sx + 1.0f, cy + 7.0f)};
+                gd::SolidBrush wb(col(0xFFFFFF));
+                g.FillPolygon(&wb, tri, 3);
+            }
+            p.textMid(sx + iconW + gap, cy, *fBtnBig_, col(0xFFFFFF), label);
+        }
+    }
+
+    // Botão secundário: PREPARAR PORT / CANCELAR
+    {
+        const float x = kBuildX, y = kBtnY, w = kBuildW, h = kBtnH;
+        const float cx = x + w / 2.0f;
+        if (buildRunning_) {
+            const bool hov = hover_ == ACT_CANCEL_BUILD && pressed_ != ACT_CANCEL_BUILD;
+            const bool prs = pressed_ == ACT_CANCEL_BUILD;
+            fillChamferGrad(g, x, y, w, h, 9.0f, col(prs ? 0x2A1418 : hov ? 0x411C21 : 0x30181C), col(0x1C0F12));
+            strokeChamfer(g, x, y, w, h, 9.0f, col(hov ? 0xA55156 : 0x6C3339), 1.1f);
+            p.textCentered(cx, y + h / 2.0f, *fBtnMid_, col(0xFF8D91), L"CANCELAR");
+        } else {
+            const bool enabled = !gameRunning_;
+            const bool hov = enabled && hover_ == ACT_BUILD && pressed_ != ACT_BUILD;
+            const bool prs = enabled && pressed_ == ACT_BUILD;
+            fillChamferGrad(g, x, y, w, h, 9.0f,
+                            col(prs ? 0x151B23 : hov ? 0x242E3B : 0x1B222C),
+                            col(prs ? 0x0E1217 : hov ? 0x171E27 : 0x11161D));
+            strokeChamfer(g, x, y, w, h, 9.0f, col(enabled ? (hov ? 0x5F6E84 : 0x3C4654) : 0x252D37), 1.1f);
+            p.textCentered(cx, y + 21.0f, *fBtnMid_, col(enabled ? kText : 0x5F6B7A), L"PREPARAR PORT");
+            p.textCentered(cx, y + 40.0f, *fBtnSub_, col(enabled ? kMuted : 0x4C5765), enabled ? L"compilar da ISO" : L"indisponível em jogo");
+        }
+    }
+}
+
+void App::drawCard(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& title,
+                   const std::wstring& tag, int icon) {
+    fillChamfer(g, x + 2.0f, y + 4.0f, w, h, 9.0f, col(0x000000, 95));
+    gd::GraphicsPath cp;
+    makeChamfer(cp, x, y, w, h, 9.0f);
+    const gd::GraphicsState st = g.Save();
+    g.SetClip(&cp, gd::CombineModeReplace);
+    {
+        gd::LinearGradientBrush bg(gd::RectF(x, y, w, h), col(0x171C24), col(0x0C0F14), gd::LinearGradientModeVertical);
+        fillRect(g, &bg, x, y, w, h);
+        gd::LinearGradientBrush head(gd::RectF(x, y, w, kCardHeadH), col(0x232A34), col(0x171D25), gd::LinearGradientModeVertical);
+        fillRect(g, &head, x, y, w, kCardHeadH);
+        gd::LinearGradientBrush gloss(gd::RectF(x, y, w, 64.0f), col(0xFFFFFF, 10), col(0xFFFFFF, 0), gd::LinearGradientModeVertical);
+        fillRect(g, &gloss, x, y, w, 64.0f);
+    }
+    g.Restore(st);
+
+    gd::Pen sep(col(0x27303B), 1.0f);
+    g.DrawLine(&sep, x + 1.5f, y + kCardHeadH - 0.5f, x + w - 1.5f, y + kCardHeadH - 0.5f);
+    drawIcon(g, icon, x + 21.0f, y + 15.0f, col(0xBAC4D1));
+    p.textMid(x + 36.0f, y + 15.0f, *fCardTitle_, col(kText), title);
+    const float tw = p.width(*fCardTitle_, title);
+    const float ulW = std::min(tw + 70.0f, 170.0f);
+    {
+        gd::LinearGradientBrush ul(gd::RectF(x + 36.0f, y + 26.4f, ulW, 2.0f), col(kRedHi, 235), col(kRedHi, 0), gd::LinearGradientModeHorizontal);
+        fillRect(g, &ul, x + 36.0f, y + 26.4f, ulW, 2.0f);
+    }
+    if (!tag.empty()) {
+        p.textRight(x + w - 14.0f, y + 15.0f - p.height(*fCardTag_) / 2.0f, *fCardTag_, col(kMuted), tag);
+    }
+    strokeChamfer(g, x, y, w, h, 9.0f, col(0x3C4552), 1.25f);
+    strokeChamferInset(g, x, y, w, h, 9.0f, 3.2f, col(0x1B2129), 1.0f);
+    gd::Pen top(col(0xFFFFFF, 24), 1.0f);
+    g.DrawLine(&top, x + 11.0f, y + 1.3f, x + w - 11.0f, y + 1.3f);
+}
+
+void App::drawSwitch(gd::Graphics& g, float x, float y, bool on, bool enabled) {
+    const float w = 34.0f, h = 18.0f, k = 13.2f, ky = y + 2.4f;
+    if (!enabled) {
+        fillRound(g, x, y, w, h, 9.0f, col(0x1C222B));
+        strokeRound(g, x, y, w, h, 9.0f, col(0x2A323D));
+        fillRound(g, x + 2.4f, ky, k, k, 6.6f, col(0x6A7583));
+        return;
+    }
+    if (on) {
+        fillRound(g, x, y, w, h, 9.0f, col(0xD72A32));
+        strokeRound(g, x, y, w, h, 9.0f, col(0xFF7A7E, 110));
+        fillRound(g, x + 1.5f, y + 1.5f, w - 3.0f, h * 0.44f, 4.0f, col(0xFFFFFF, 24));
+        const float kx = x + w - k - 2.4f;
+        fillRound(g, kx, ky + 1.0f, k, k, 6.6f, col(0x000000, 70));
+        fillRound(g, kx, ky, k, k, 6.6f, col(0xFFFFFF));
+    } else {
+        fillRound(g, x, y, w, h, 9.0f, col(0x232A34));
+        strokeRound(g, x, y, w, h, 9.0f, col(0x3A4452));
+        fillRound(g, x + 2.4f, ky + 1.0f, k, k, 6.6f, col(0x000000, 60));
+        fillRound(g, x + 2.4f, ky, k, k, 6.6f, col(0xAFB9C5));
+    }
+}
+
+void App::drawToggleTile(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& title,
+                         const std::wstring& sub, bool on, int act) {
+    const bool hov = hover_ == act && pressed_ != act;
+    const bool prs = pressed_ == act;
+    const gd::Color top = on ? col(prs ? 0x1A212B : hov ? 0x232C38 : 0x1D2530)
+                             : col(prs ? 0x11151B : hov ? 0x181E26 : 0x12171E);
+    const gd::Color bot = on ? col(prs ? 0x12171E : hov ? 0x18202A : 0x141A21)
+                             : col(prs ? 0x0C1015 : hov ? 0x10151B : 0x0D1116);
+    fillChamferGrad(g, x, y, w, h, 6.0f, top, bot);
+    strokeChamfer(g, x, y, w, h, 6.0f, col(on ? (hov ? 0x5C6B80 : 0x434F5F) : (hov ? 0x3F4A59 : 0x28313C)), 1.0f);
+    if (on) {
+        const float bh = sub.empty() ? 12.0f : h - 18.0f;
+        fillRound(g, x + 5.0f, y + (h - bh) / 2.0f, 2.5f, bh, 1.25f, col(kRedHi));
+    }
+    const float textX = x + 12.0f, maxW = w - 12.0f - 34.0f - 14.0f;
+    if (sub.empty()) {
+        p.textMid(textX, y + h / 2.0f, *fTileTitle_, col(on ? kText : 0xBCC5D0), p.fit(*fTileTitle_, title, maxW));
+    } else {
+        p.text(textX, y + 5.0f, *fTileTitle_, col(on ? kText : 0xBCC5D0), p.fit(*fTileTitle_, title, maxW));
+        p.text(textX, y + 21.6f, *fTileSub_, col(kMuted), p.fit(*fTileSub_, sub, maxW));
+    }
+    drawSwitch(g, x + w - 10.0f - 34.0f, y + (h - 18.0f) / 2.0f, on);
+}
+
+void App::drawCombo(gd::Graphics& g, Painter& p, int id, float x, float y, float w, float h) {
+    const int act = ACT_COMBO_BASE + id;
+    const bool open = openCombo_ == id;
+    const bool hov = (hover_ == act || pressed_ == act) && !open;
+    fillChamferGrad(g, x, y, w, h, 5.0f, col(open ? 0x181E27 : hov ? 0x141A22 : 0x0F1319), col(0x0A0D12));
+    strokeChamfer(g, x, y, w, h, 5.0f, col(open ? kRedHi : hov ? 0x5A6779 : 0x2C3540), 1.0f);
+    p.textMid(x + 12.0f, y + h / 2.0f, *fCombo_, col(kText), p.fit(*fCombo_, comboCurrentLabel(id), w - 44.0f));
+    gd::Pen pen(col(open ? 0xFF6B70 : 0x9AA6B5), 1.55f);
+    pen.SetLineJoin(gd::LineJoinRound);
+    const float cx = x + w - 17.0f, cy = y + h / 2.0f;
+    if (!open) {
+        g.DrawLine(&pen, cx - 4.0f, cy - 2.0f, cx, cy + 2.0f);
+        g.DrawLine(&pen, cx, cy + 2.0f, cx + 4.0f, cy - 2.0f);
+    } else {
+        g.DrawLine(&pen, cx - 4.0f, cy + 2.0f, cx, cy - 2.0f);
+        g.DrawLine(&pen, cx, cy - 2.0f, cx + 4.0f, cy + 2.0f);
+    }
+}
+
+void App::drawSteelButton(gd::Graphics& g, Painter& p, float x, float y, float w, float h, const std::wstring& label,
+                          int act, bool enabled) {
+    const bool hov = enabled && hover_ == act && pressed_ != act;
+    const bool prs = enabled && pressed_ == act;
+    fillChamferGrad(g, x, y, w, h, 5.0f,
+                    col(prs ? 0x19202A : hov ? 0x2A3544 : 0x202833),
+                    col(prs ? 0x11161D : hov ? 0x1A222C : 0x141A22));
+    strokeChamfer(g, x, y, w, h, 5.0f, col(!enabled ? 0x232A33 : hov ? 0x69788F : 0x3C4755), 1.0f);
+    p.textCentered(x + w / 2.0f, y + h / 2.0f, *fNav_, col(enabled ? 0xE9EEF5 : 0x5C6877), label);
+}
+
+void App::drawNavButton(gd::Graphics& g, float x, float y, float w, float h, int dir, bool enabled, int act) {
+    const bool hov = enabled && hover_ == act && pressed_ != act;
+    const bool prs = enabled && pressed_ == act;
+    fillChamferGrad(g, x, y, w, h, 5.0f,
+                    col(prs ? 0x19202A : hov ? 0x2B3645 : 0x1E2630),
+                    col(prs ? 0x11161D : hov ? 0x1A222C : 0x131920));
+    strokeChamfer(g, x, y, w, h, 5.0f, col(!enabled ? 0x232A33 : hov ? 0x69788F : 0x3A4452), 1.0f);
+    gd::Pen pen(col(enabled ? 0xE4EAF1 : 0x4E5967), 1.65f);
+    pen.SetLineJoin(gd::LineJoinRound);
+    const float cx = x + w / 2.0f, cy = y + h / 2.0f;
+    if (dir < 0) {
+        g.DrawLine(&pen, cx + 2.5f, cy - 4.0f, cx - 1.5f, cy);
+        g.DrawLine(&pen, cx - 1.5f, cy, cx + 2.5f, cy + 4.0f);
+    } else {
+        g.DrawLine(&pen, cx - 2.5f, cy - 4.0f, cx + 1.5f, cy);
+        g.DrawLine(&pen, cx + 1.5f, cy, cx - 2.5f, cy + 4.0f);
+    }
+}
+
+void App::drawHero(gd::Graphics& g, Painter& p) {
+    const float x = kHeroX, y = kHeroY, w = kHeroW, h = kHeroH;
+    fillChamfer(g, x + 2.0f, y + 4.0f, w, h, 10.0f, col(0x000000, 95));
+    gd::GraphicsPath clip;
+    makeChamfer(clip, x, y, w, h, 10.0f);
+    const gd::GraphicsState st = g.Save();
+    g.SetClip(&clip, gd::CombineModeReplace);
+    {
+        gd::LinearGradientBrush bg(gd::RectF(x, y, w, h), col(0x232A34), col(0x080A0E), gd::LinearGradientModeVertical);
+        fillRect(g, &bg, x, y, w, h);
+        if (hero_) {
+            // Arte do painel (launcher\art\hero.png, 2x): a arte do jogo inteira centralizada no
+            // quadro, com margens escuras lisas e a base em degradê para o bloco de controles.
+            g.DrawImage(hero_.get(), gd::RectF(x, y, w, h));
+        }
+    }
+    g.Restore(st);
+    strokeChamfer(g, x, y, w, h, 10.0f, col(0x3C4552), 1.3f);
+    strokeChamferInset(g, x, y, w, h, 10.0f, 3.2f, col(0x1A2028), 1.0f);
+    gd::Pen hl(col(0xFFFFFF, 24), 1.0f);
+    g.DrawLine(&hl, x + 12.0f, y + 1.3f, x + w - 12.0f, y + 1.3f);
+
+    // A arte (293x633) fica centralizada em 540x634 -> margens laterais de 123,5 px (sem selo/nome).
+    const float colX = x + 22.0f;
+    const float rightEdge = x + w - 22.0f;
+
+    // Bloco inferior (sobre a base em degradê): status + validação na primeira linha, caminho + botões na segunda.
+    std::wstring pill;
+    gd::Color pbg, pbd, pfg;
+    if (cfg_.iso.empty()) {
+        pill = L"AGUARDANDO ISO"; pbg = col(kAmber, 26); pbd = col(kAmber, 115); pfg = col(kAmber);
+    } else if (!lastIso_.valid) {
+        pill = L"ISO INVÁLIDA"; pbg = col(0xFF7B7F, 28); pbd = col(0xFF7B7F, 120); pfg = col(0xFF7B7F);
+    } else if (runnerReady_) {
+        pill = L"PORT PRONTO"; pbg = col(kGreen, 28); pbd = col(kGreen, 120); pfg = col(kGreen);
+    } else {
+        pill = L"PORT NÃO COMPILADO"; pbg = col(0xFF7B7F, 28); pbd = col(0xFF7B7F, 120); pfg = col(0xFF8A8E);
+    }
+    const float pillY = y + 536.0f, pillH = 22.0f;
+    const float pw = p.width(*fPill_, pill) + 22.0f;
+    fillChamfer(g, colX, pillY, pw, pillH, 4.0f, pbg);
+    strokeChamfer(g, colX, pillY, pw, pillH, 4.0f, pbd, 1.0f);
+    p.textCentered(colX + pw / 2.0f, pillY + pillH / 2.0f, *fPill_, pfg, pill);
+
+    std::wstring isoLine;
+    gd::Color isoCol = col(kMuted);
+    if (cfg_.iso.empty()) {
+        isoLine = L"Escolha o arquivo .iso do jogo (PAL, SLES-53481).";
+    } else if (lastIso_.valid) {
+        isoLine = L"ISO válida  ·  PAL  ·  " + formatBytes(lastIso_.sizeBytes);
+        isoCol = col(kGreen);
+    } else {
+        isoLine = lastIso_.error.empty() ? L"ISO inválida." : lastIso_.error;
+        isoCol = col(0xFF7B7F);
+    }
+    const float statusX = colX + pw + 10.0f;
+    p.textMid(statusX, pillY + pillH / 2.0f, *fIsoStatus_, isoCol,
+              p.fit(*fIsoStatus_, isoLine, std::max(0.0f, rightEdge - statusX)));
+
+    const float browseX = x + 311.0f, detectX = x + 446.0f, btnY = y + 574.0f, btnH = 34.0f;
+    const float pathMaxW = browseX - 12.0f - colX;
+    if (cfg_.iso.empty()) {
+        p.text(colX, y + 583.0f, *fPath_, col(kTextDim), L"Nenhuma ISO selecionada");
+    } else {
+        p.text(colX, y + 583.0f, *fPath_, col(kText), p.fit(*fPath_, cfg_.iso, pathMaxW));
+    }
+
+    const bool isoEnabled = !buildRunning_ && !gameRunning_;
+    drawSteelButton(g, p, browseX, btnY, 128.0f, btnH, L"Escolher ISO…", ACT_BROWSE_ISO, isoEnabled);
+    drawSteelButton(g, p, detectX, btnY, 72.0f, btnH, L"Detectar", ACT_DETECT_ISO, isoEnabled);
+}
+
+void App::drawCardOptim(gd::Graphics& g, Painter& p) {
+    drawCard(g, p, kPanelX, kCard1Y, kPanelW, kCard1H, L"OTIMIZAÇÕES & FLUIDEZ", L"APLICADO AO JOGO", 0);
+    drawToggleTile(g, p, 596, 166, 194, 44, L"Carregamento rápido", L"Menos espera nas telas", cfg_.fastLoad, ACT_TOGGLE_FAST);
+    drawToggleTile(g, p, 801, 166, 194, 44, L"Modo PC", L"Textos e saves com nome PC", cfg_.pcMode, ACT_TOGGLE_PC);
+    drawToggleTile(g, p, 1006, 166, 194, 44, L"Botões Xbox", L"Prompts com botões Xbox", cfg_.xboxButtons, ACT_TOGGLE_XBOX);
+
+    struct Def { int id; const wchar_t* label; };
+    static const Def defs[] = {
+        {CB_RENDERER, L"RENDERIZADOR"},
+        {CB_SCALE, L"ESCALA INTERNA"},
+        {CB_LOOK, L"QUALIDADE DA IMAGEM"},
+        {CB_SHARP2D, L"NITIDEZ DOS GRÁFICOS 2D"},
+        {CB_PRESENT, L"APRESENTAÇÃO (V-SYNC)"},
+        {CB_DEINT, L"DESENTRELAÇAMENTO"},
+    };
+    for (const Def& d : defs) {
+        const gd::RectF r = comboRect(d.id);
+        p.text(r.X + 1.0f, r.Y - 13.6f, *fFieldLabel_, col(0x8B97A7), d.label);
+        drawCombo(g, p, d.id, r.X, r.Y, r.Width, r.Height);
+    }
+
+    drawToggleTile(g, p, 596, 370, 194, 32, L"Widescreen 16:9", L"", cfg_.widescreen, ACT_TOGGLE_WIDE);
+    drawToggleTile(g, p, 801, 370, 194, 32, L"Tela cheia", L"", cfg_.fullscreen, ACT_TOGGLE_FULL);
+    drawToggleTile(g, p, 1006, 370, 194, 32, L"Música do launcher", L"", cfg_.music, ACT_TOGGLE_MUSIC);
+}
+
+void App::drawCardExtras(gd::Graphics& g, Painter& p) {
+    drawCard(g, p, kPanelX, kCard2Y, kPanelW, kCard2H, L"EXTRAS & PROGRESSO", L"MODS & MÚSICA", 1);
+
+    // Pontos de habilidade (mod)
+    p.text(kInnerL + 1.0f, 452.6f, *fFieldLabel_, col(0x8B97A7), L"PONTOS DE HABILIDADE (MOD)");
+    drawCombo(g, p, CB_SKILL, kInnerL, 466, 132, 30);
+    {
+        const float tx = kInnerL + 132.0f + 14.0f; // 742
+        p.text(tx, 463.8f, *fBodyBold_, col(kText), L"Pontos de habilidade");
+        std::wstring sub;
+        if (cfg_.skillPoints > 0) sub = L"+" + fmtInt(cfg_.skillPoints) + L" para cada personagem";
+        else sub = L"Mod de pontos desativado";
+        p.text(tx, 482.0f, *fSmall_, col(kMuted), p.fit(*fSmall_, sub, kInnerR - 300.0f - tx));
+    }
+
+    // Música do launcher: faixa atual (padrão "Junk! Junk! Junk!", extraída da ISO)
+    const int total = musicCount_.load();
+    const int idx = total > 0 ? std::clamp(cfg_.musicTrack, 0, total - 1) : std::clamp(cfg_.musicTrack, 0, kMusicTrackCount - 1);
+    {
+        std::wstring lab = L"MÚSICA DO LAUNCHER  ·  FAIXA " + std::to_wstring(idx + 1) + L" DE " +
+                           (total > 0 ? std::to_wstring(total) : std::to_wstring(kMusicTrackCount));
+        p.text(kCol2X + 1.0f, 452.6f, *fFieldLabel_, col(0x8B97A7), p.fit(*fFieldLabel_, lab, 252.0f));
+        std::wstring title = musicTrackTitle(idx);
+        if (title.empty()) title = L"Faixa " + std::to_wstring(idx + 1);
+        const bool on = cfg_.music;
+        p.text(kCol2X, 463.8f, *fTrack_, col(on ? kText : kTextDim), p.fit(*fTrack_, title, 188.0f));
+        std::wstring sub;
+        if (!on) sub = L"Música desligada";
+        else if (total == 0) sub = (cfg_.iso.empty() || !lastIso_.valid) ? L"Aguardando ISO para tocar" : L"Preparando faixa…";
+        else if (musicPlaying_ == idx) sub = L"Tocando no launcher · em loop";
+        else sub = L"Preparando faixa…";
+        p.text(kCol2X, 482.0f, *fSmall_, col(kMuted), p.fit(*fSmall_, sub, 188.0f));
+
+        const bool canTrack = on && total > 1;
+        drawNavButton(g, 1104, 466, 26, 30, -1, canTrack, ACT_TRACK_PREV);
+        drawNavButton(g, 1170, 466, 26, 30, +1, canTrack, ACT_TRACK_NEXT);
+        std::wstring num;
+        if (total > 0) num = std::to_wstring(idx + 1) + L" / " + std::to_wstring(total);
+        else num = on ? L"…" : L"—";
+        p.textCentered(1150.0f, 481.0f, *fNav_, col(canTrack ? kText : kFaint), num);
+    }
+}
+
+void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
+    drawCard(g, p, kPanelX, kCard3Y, kPanelW, kCard3H, L"GITHUB UPDATES & COMUNIDADE", L"REPO: 10000-Bullets-Recomp-PC", 2);
+
+    p.text(kInnerL, 559.5f, *fBodyBold_, col(kText), L"VERSÃO " + std::wstring(kLauncherVersion) + L" · BETA");
+    {
+        gd::Color stc = col(kTextDim);
+        if (updateChecking_) stc = col(0x9FB6D6);
+        else if (updateAvailable_) stc = col(kAmber);
+        else if (updateFailed_) stc = col(0xFF8A8E);
+        else if (updateOk_) stc = col(0x9EDDB4);
+        p.text(kInnerL, 579.2f, *fBody_, stc, p.fit(*fBody_, updateStatusText(), kInnerR - kInnerL - 2.0f));
+    }
+
+    const UpdateRow ur = updateRowLayout(g);
+    const gd::RectF b = ur.btn;
+    if (updateChecking_) {
+        fillChamferGrad(g, b.X, b.Y, b.Width, b.Height, 5.0f, col(0x151B23), col(0x0F1318));
+        strokeChamfer(g, b.X, b.Y, b.Width, b.Height, 5.0f, col(0x2C3540), 1.0f);
+        p.textCentered(b.X + b.Width / 2.0f, b.Y + b.Height / 2.0f, *fUpdateBtn_, col(kMuted), updateButtonLabel());
+    } else if (updateAvailable_) {
+        const bool hov = hover_ == ACT_CHECK_UPDATE && pressed_ != ACT_CHECK_UPDATE;
+        const bool prs = pressed_ == ACT_CHECK_UPDATE;
+        fillChamferGrad(g, b.X, b.Y, b.Width, b.Height, 5.0f,
+                        col(prs ? 0xC68F28 : hov ? 0xEDBC51 : 0xD9A63A),
+                        col(prs ? 0x8D6414 : hov ? 0xB8821E : 0xA57417));
+        strokeChamfer(g, b.X, b.Y, b.Width, b.Height, 5.0f, col(0xFFE3AA, 140), 1.0f);
+        p.textCentered(b.X + b.Width / 2.0f, b.Y + b.Height / 2.0f, *fUpdateBtn_, col(0x1A1205),
+                       p.fit(*fUpdateBtn_, updateButtonLabel(), b.Width - 14.0f));
+    } else {
+        const bool hov = hover_ == ACT_CHECK_UPDATE && pressed_ != ACT_CHECK_UPDATE;
+        const bool prs = pressed_ == ACT_CHECK_UPDATE;
+        fillChamferGrad(g, b.X, b.Y, b.Width, b.Height, 5.0f,
+                        col(prs ? 0x19202A : hov ? 0x2A3544 : 0x202833),
+                        col(prs ? 0x11161D : hov ? 0x1A222C : 0x141A22));
+        strokeChamfer(g, b.X, b.Y, b.Width, b.Height, 5.0f, col(hov ? 0x69788F : 0x3C4755), 1.0f);
+        p.textCentered(b.X + b.Width / 2.0f, b.Y + b.Height / 2.0f, *fUpdateBtn_, col(0xE9EEF5), updateButtonLabel());
+    }
+
+    drawSwitch(g, ur.swX, 610.0f, cfg_.autoUpdate);
+    p.textMid(ur.labelX, 619.0f, *fSmall_, col(hover_ == ACT_TOGGLE_AUTO_UPDATE ? kText : kTextDim), L"Atualizações automáticas");
+    {
+        const std::wstring link = L"Abrir no GitHub ↗";
+        const bool hovLink = hover_ == ACT_OPEN_REPO;
+        p.text(ur.linkX, 619.0f - p.height(*fLink_) / 2.0f, *fLink_, col(hovLink ? 0xFFFFFF : 0xD5DCE5), link);
+        if (hovLink) {
+            gd::Pen ul(col(kRedHi), 1.0f);
+            g.DrawLine(&ul, ur.linkX, 634.5f, ur.linkX + ur.linkW, 634.5f);
+        }
+    }
+
+    p.text(kInnerL, 644.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES");
+    static const wchar_t* const notes[5] = {
+        L"• Música “Junk! Junk! Junk!” (faixa 3) na abertura",
+        L"• Novo visual PC Recompilation em aço e vermelho",
+        L"• Tempo de jogo e última jogada no launcher",
+        L"• Mod de pontos de habilidade configurável",
+        L"• Updater e releases direto pelo GitHub",
+    };
+    float ny = 661.0f;
+    for (int i = 0; i < 5; ++i, ny += 16.6f) {
+        p.text(kInnerL, ny, *fBullet_, col(i == 0 ? 0xE4EAF1 : kTextDim), p.fit(*fBullet_, notes[i], kInnerR - kInnerL - 2.0f));
+    }
+}
+
+void App::drawFooterActivity(gd::Graphics& g, Painter& p) {
+    fillChamfer(g, 24.0f, kFooterActY, 1192.0f, kFooterActH, 6.0f, col(0x0E1218));
+    strokeChamfer(g, 24.0f, kFooterActY, 1192.0f, kFooterActH, 6.0f, col(0x28313C), 1.0f);
+    fillRound(g, 34.0f, 779.2f, 3.0f, 18.0f, 1.5f, col(kRedHi));
+
+    const std::wstring link = L"Abrir logs";
+    const float lw = p.width(*fLink_, link);
+    const bool hovLink = hover_ == ACT_OPEN_LOGS;
+    p.text(kInnerR - lw, 773.6f, *fLink_, col(hovLink ? 0xFFFFFF : 0xD5DCE5), link);
+    if (hovLink) {
+        gd::Pen ul(col(kRedHi), 1.0f);
+        g.DrawLine(&ul, kInnerR - lw, 786.2f, kInnerR, 786.2f);
+    }
+
+    p.textMid(46.0f, 780.2f, *fCapMini_, col(0x8B97A7), L"ATIVIDADE");
+    const float tagW = p.width(*fCapMini_, L"ATIVIDADE");
+    const float stX = 46.0f + tagW + 14.0f;
+    const float stMax = (kInnerR - lw - 20.0f) - stX;
+    p.textMid(stX, 780.2f, *fAct_, col(0xD8DFE8), p.fit(*fAct_, status_, stMax));
+
+    std::wstring lastLog = logLines_.empty() ? L"Sem atividade ainda." : logLines_.back();
+    p.text(46.0f, 787.8f, *fMono_, col(logLines_.empty() ? kFaint : 0x8E9BAA), p.fit(*fMono_, lastLog, kInnerR - 46.0f - 8.0f));
+}
+
+void App::drawFooterBadges(gd::Graphics& g, Painter& p) {
+    const std::vector<Badge> badges = badgeLayout(g);
+    for (const Badge& b : badges) {
+        const bool hov = b.act != ACT_NONE && hover_ == b.act;
+        fillChamfer(g, b.x, b.y, b.w, b.h, 5.0f, col(hov ? 0x1B222C : 0x0E1218));
+        strokeChamfer(g, b.x, b.y, b.w, b.h, 5.0f, col(hov ? 0x617088 : 0x28313C), 1.0f);
+        gd::SolidBrush dot(col(b.dot));
+        g.FillEllipse(&dot, b.x + 9.5f, b.y + b.h / 2.0f - 2.75f, 5.5f, 5.5f);
+        p.textMid(b.x + 21.0f, b.y + b.h / 2.0f, *fBadge_, col(hov ? kText : 0xD2DAE4), b.text);
+    }
+}
+
+void App::drawPopup(gd::Graphics& g, Painter& p) {
+    for (int i = 3; i >= 1; --i)
+        fillChamfer(g, popupX_ - (float)i, popupY_ - (float)i + 3.0f, popupW_ + 2.0f * (float)i, popupH_ + 2.0f * (float)i,
+                    8.0f + (float)i, col(0x000000, 24));
+    fillChamferGrad(g, popupX_, popupY_, popupW_, popupH_, 7.0f, col(0x1B222C), col(0x11161D));
+    strokeChamfer(g, popupX_, popupY_, popupW_, popupH_, 7.0f, col(0x4C596B), 1.1f);
+
+    std::vector<Opt> opts;
+    int sel = 0;
+    getComboOptions(openCombo_, opts, sel);
+    for (size_t i = 0; i < popupItems_.size() && i < opts.size(); ++i) {
+        const PopupItem& it = popupItems_[i];
+        const bool hov = popupHover_ == (int)i;
+        if (hov) fillRound(g, it.x, it.y + 1.0f, it.w, it.h - 2.0f, 5.0f, col(0x273140));
+        if ((int)i == sel) fillRound(g, it.x + 2.0f, it.y + 8.0f, 3.0f, it.h - 16.0f, 1.5f, col(kRedHi));
+        const gd::Color tc = (int)i == sel ? col(0xFFFFFF) : (hov ? col(0xFFFFFF) : col(0xCCD4DE));
+        p.textMid(it.x + 12.0f, it.y + it.h / 2.0f, *fCombo_, tc, p.fit(*fCombo_, opts[i].label, it.w - 20.0f));
+    }
+}
+// ---------------------------------------------------------------------------
+// Estado / configuração
+// ---------------------------------------------------------------------------
+void App::refreshDerived() {
+    if (trim(cfg_.iso).empty()) {
+        lastIso_ = IsoInfo();
+        validatedIsoPath_.clear();
+    } else if (cfg_.iso != validatedIsoPath_) {
+        lastIso_ = validateIso(cfg_.iso);
+        validatedIsoPath_ = cfg_.iso;
+    }
+    runnerReady_ = false;
+    if (lastIso_.valid) {
+        const std::wstring elf = elfPathFor(paths_, lastIso_);
+        runnerReady_ = fileExists(paths_.runnerExe) && !elf.empty() && fileExists(elf);
+    }
+    refreshSavesSize();
+}
+
+void App::refreshSavesSize() {
+    std::uint64_t total = 0;
+    std::error_code ec;
+    if (!paths_.savesDir.empty() && fs::exists(paths_.savesDir, ec)) {
+        fs::recursive_directory_iterator it(paths_.savesDir, fs::directory_options::skip_permission_denied, ec);
+        const fs::recursive_directory_iterator end;
+        while (!ec && it != end) {
+            std::error_code ec2;
+            if (it->is_directory(ec2) && !ec2) {
+                // gs-cache é cache de shaders do renderer, não conta como dados de save.
+                if (toLower(it->path().filename().wstring()) == L"gs-cache") it.disable_recursion_pending();
+            } else if (it->is_regular_file(ec2) && !ec2) {
+                const auto sz = it->file_size(ec2);
+                if (!ec2) total += (std::uint64_t)sz;
+            }
+            it.increment(ec);
+        }
+    }
+    savesBytes_ = total;
+}
+
+void App::addPlayTime() {
+    if (!gameStartTick_) return;
+    const ULONGLONG now = GetTickCount64();
+    if (now > gameStartTick_) cfg_.playSeconds += (long long)((now - gameStartTick_) / 1000);
+    gameStartTick_ = 0;
+    persistConfigQuietly();
+}
+
+std::wstring App::defaultStatus() const {
+    if (cfg_.iso.empty()) return L"Selecione a ISO de 10.000 Bullets para começar.";
+    if (lastIso_.valid && runnerReady_) return L"Tudo pronto! Clique em JOGAR para iniciar.";
+    if (lastIso_.valid) return L"Clique em PREPARAR PORT para compilar o jogo a partir da ISO.";
+    return L"ISO inválida — confira o detalhe na área do jogo.";
 }
 
 void App::persistConfigQuietly() {
-    if (!isoEdit_ || !cbRenderer_) return;
-    Config c = readUiConfig();
-    cfg_ = c;
-    saveConfig(paths_.configPath, c);
-    if (!paths_.savesDir.empty()) {
-        ensureDir(paths_.savesDir);
-        writeKeysIni(paths_.keysIniPath, c);
-    }
+    std::wstring err;
+    if (!saveConfig(paths_.configPath, cfg_, &err)) logLine(L"Falha ao gravar launcher.ini: " + err);
+    if (!paths_.savesDir.empty() && !writeKeysIni(paths_.keysIniPath, cfg_, &err)) logLine(L"Falha ao gravar keys.ini: " + err);
+}
+
+void App::onConfigChanged() {
+    persistConfigQuietly();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::onIsoChanged(const std::wstring& iso) {
+    cfg_.iso = trim(iso);
+    validatedIsoPath_.clear();
+    persistConfigQuietly();
+    refreshDerived();
+    closeCombo();
+    status_ = defaultStatus();
+    if (cfg_.iso.empty()) logLine(L"ISO removida.");
+    else if (lastIso_.valid) logLine(L"ISO selecionada: " + cfg_.iso);
+    else logLine(L"ISO rejeitada: " + (lastIso_.error.empty() ? cfg_.iso : lastIso_.error));
+    startMusicAsync();
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 // ---------------------------------------------------------------------------
@@ -822,252 +1757,44 @@ void App::persistConfigQuietly() {
 // ---------------------------------------------------------------------------
 void App::onBrowseIso() {
     if (buildRunning_) return;
-    std::wstring cur = trim(windowText(isoEdit_));
-    std::wstring initialDir = cur.empty() ? L"" : parentDir(cur);
-    std::vector<wchar_t> fileBuf(32768, L'\0');
+    closeCombo();
+    const std::wstring initialDir = cfg_.iso.empty() ? L"" : parentDir(cfg_.iso);
+    std::vector<wchar_t> buf(32768, L'\0');
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd_;
-    ofn.lpstrFilter = L"Imagens de disco de PlayStation 2 (*.iso)\0*.iso\0Todos os arquivos (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"Imagens de disco (*.iso)\0*.iso\0Todos os arquivos (*.*)\0*.*\0";
     ofn.nFilterIndex = 1;
-    ofn.lpstrFile = fileBuf.data();
-    ofn.nMaxFile = (DWORD)fileBuf.size();
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = (DWORD)buf.size();
     ofn.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();
-    ofn.lpstrTitle = L"Selecione a ISO de 10.000 Bullets (PAL, SLES-53481)";
+    ofn.lpstrTitle = L"Selecione a ISO de 10.000 Bullets (SLES-53481)";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY;
     if (GetOpenFileNameW(&ofn)) {
-        setIsoTextAndPersist(fileBuf.data());
-        SetWindowTextW(lblConfirm_, L"ISO selecionada e gravada em launcher.ini.");
-        setHomeStatus(L"ISO selecionada. Clique em Jogar (ou Preparar / Compilar se ainda não compilou).");
+        onIsoChanged(buf.data());
+        SetForegroundWindow(hwnd_);
     }
 }
 
 void App::onDetectIso() {
     if (buildRunning_) return;
+    closeCombo();
     HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
-    std::wstring cur = trim(windowText(isoEdit_));
-    std::wstring found = findLikelyIso(cur);
+    const std::wstring found = findLikelyIso(cfg_.iso);
     SetCursor(old);
     if (found.empty()) {
         MessageBoxW(hwnd_,
-                    L"Nenhuma ISO válida de 10.000 Bullets (PAL, SLES-53481) foi encontrada automaticamente.\n\n"
-                    L"Use \"Procurar...\" para indicar o arquivo .iso manualmente.",
+                    L"Nenhuma ISO válida de 10.000 Bullets (SLES-53481) foi encontrada automaticamente.\n\n"
+                    L"Use \"Escolher ISO…\" para indicar o arquivo .iso manualmente.",
                     kGameTitle, MB_OK | MB_ICONINFORMATION);
         return;
     }
-    setIsoTextAndPersist(found);
-    setHomeStatus(L"ISO encontrada: " + found);
-}
-
-void App::startBuild() {
-    if (buildRunning_ || gameRunning_) return;
-    Config cfg = readUiConfig();
-    if (cfg.iso.empty()) {
-        MessageBoxW(hwnd_, L"Selecione a ISO de 10.000 Bullets (PAL, SLES-53481) antes de compilar.", kGameTitle, MB_OK | MB_ICONWARNING);
-        showTab(0);
-        return;
-    }
-    IsoInfo iso = validateIso(cfg.iso);
-    if (!iso.valid) {
-        refreshIsoStatus();
-        MessageBoxW(hwnd_, (L"Não é possível compilar:\n\n" + iso.error).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
-        showTab(0);
-        return;
-    }
-    if (!fileExists(paths_.buildScript)) {
-        MessageBoxW(hwnd_, (L"Script de compilação não encontrado:\n" + paths_.buildScript).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
-        return;
-    }
-    cfg_ = cfg;
-    ensureDir(paths_.savesDir);
-    ensureDir(paths_.logsDir);
-    std::wstring err;
-    if (!saveConfig(paths_.configPath, cfg, &err)) logLine(L"Falha ao gravar launcher.ini: " + err);
-    if (!writeKeysIni(paths_.keysIniPath, cfg, &err)) logLine(L"Falha ao gravar keys.ini: " + err);
-
-    lastBuildLog_ = joinPath(paths_.logsDir, formatTimestamp(L"build") + L".log");
-    std::wstring cmd = buildGameCommand(paths_, cfg.iso, lastBuildLog_);
-    logLine(L"=== Preparação/compilação iniciada ===");
-    logLine(L"ISO: " + cfg.iso);
-    logLine(L"Log detalhado do build: " + lastBuildLog_);
-    logLine(L"Comando: " + cmd);
-
-    buildRunner_ = std::make_unique<ProcessRunner>();
-    buildRunning_ = true;
-    setHomeStatus(L"Compilando o port a partir da ISO... isso pode levar alguns minutos na primeira vez.");
-    if (lblConfirm_) SetWindowTextW(lblConfirm_, L"");
-    updateControls();
-
-    HWND hwnd = hwnd_;
-    bool ok = buildRunner_->start(cmd, paths_.rootDir, {},
-                                  [this](const std::wstring& line) { enqueueOutput(line); },
-                                  [this, hwnd](int code) {
-                                      if (!closing_.load()) PostMessageW(hwnd, WM_APP_BUILD_DONE, (WPARAM)code, 0);
-                                  });
-    if (!ok) {
-        buildRunning_ = false;
-        buildRunner_.reset();
-        logLine(L"Falha ao iniciar o processo de compilação (powershell.exe).");
-        setHomeStatus(L"Falha ao iniciar a compilação. Verifique se o PowerShell está disponível.");
-        updateControls();
-        MessageBoxW(hwnd_, L"Não foi possível iniciar o processo de compilação (powershell.exe).", kGameTitle, MB_OK | MB_ICONERROR);
-    }
-}
-
-void App::cancelBuild() {
-    if (!buildRunning_ || !buildRunner_) return;
-    if (MessageBoxW(hwnd_, L"Cancelar a compilação em andamento?", kGameTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-    logLine(L"Cancelamento solicitado pelo usuário...");
-    setHomeStatus(L"Cancelando compilação...");
-    buildRunner_->cancel();
-}
-
-void App::startGame() {
-    if (buildRunning_ || gameRunning_) return;
-    Config cfg = readUiConfig();
-    if (cfg.iso.empty()) {
-        MessageBoxW(hwnd_, L"Selecione a ISO de 10.000 Bullets (PAL, SLES-53481) antes de jogar.", kGameTitle, MB_OK | MB_ICONWARNING);
-        showTab(0);
-        return;
-    }
-    IsoInfo iso = validateIso(cfg.iso);
-    if (!iso.valid) {
-        refreshIsoStatus();
-        MessageBoxW(hwnd_, (L"Não é possível jogar:\n\n" + iso.error).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
-        showTab(0);
-        return;
-    }
-    cfg_ = cfg;
-    ensureDir(paths_.savesDir);
-    ensureDir(paths_.logsDir);
-    std::wstring err;
-    if (!saveConfig(paths_.configPath, cfg, &err)) logLine(L"Falha ao gravar launcher.ini: " + err);
-    if (!writeKeysIni(paths_.keysIniPath, cfg, &err)) {
-        logLine(L"Falha ao gravar keys.ini: " + err);
-        MessageBoxW(hwnd_, (L"Não foi possível gravar saves\\keys.ini:\n" + err).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
-        return;
-    }
-
-    Paths p = resolvePaths(exePath_, paths_.configPath, cfg);
-    LaunchPlan plan = buildLaunchPlan(p, cfg, iso, true);
-    if (!plan.ok) {
-        std::wstring ask = plan.error + L"\n\nDeseja preparar e compilar o port agora?";
-        if (MessageBoxW(hwnd_, ask.c_str(), kGameTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) startBuild();
-        return;
-    }
-
-    std::wstring cmd = quoteArg(plan.exe) + L" " + plan.args;
-    logLine(L"=== Jogo iniciado ===");
-    logLine(L"Comando: " + cmd);
-    if (lblConfirm_) SetWindowTextW(lblConfirm_, L"");
-
-    gameRunner_ = std::make_unique<ProcessRunner>();
-    gameRunning_ = true;
-    setHomeStatus(L"Jogo em execução — use F1 na janela do jogo para o menu rápido (salvar, carregar, tela, som, teclas, sair).");
-    updateControls();
-
-    HWND hwnd = hwnd_;
-    bool ok = gameRunner_->start(cmd, plan.workDir, plan.env,
-                                 [this](const std::wstring& line) { enqueueOutput(line); },
-                                 [this, hwnd](int code) {
-                                     if (!closing_.load()) PostMessageW(hwnd, WM_APP_GAME_DONE, (WPARAM)code, 0);
-                                 });
-    if (!ok) {
-        gameRunning_ = false;
-        gameRunner_.reset();
-        logLine(L"Falha ao iniciar o ps2run.exe.");
-        setHomeStatus(L"Falha ao iniciar o jogo. Veja a aba Logs.");
-        updateControls();
-        MessageBoxW(hwnd_, (L"Não foi possível iniciar o jogo:\n" + plan.exe).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
-    }
-}
-
-void App::stopGame() {
-    if (!gameRunning_ || !gameRunner_) return;
-    if (MessageBoxW(hwnd_, L"Encerrar o jogo em execução?", kGameTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-    logLine(L"Encerramento do jogo solicitado pelo usuário...");
-    setHomeStatus(L"Encerrando o jogo...");
-    gameRunner_->cancel();
-}
-
-void App::onBuildDone(int code) {
-    if (buildRunner_) {
-        buildRunner_->wait();
-        buildRunner_.reset();
-    }
-    buildRunning_ = false;
-    if (code == 0) {
-        logLine(L"=== Compilação concluída com sucesso ===");
-        setHomeStatus(L"Compilação concluída. Clique em Jogar para iniciar o jogo.");
-        if (lblConfirm_) SetWindowTextW(lblConfirm_, L"");
-    } else {
-        logLine(L"=== Compilação falhou (código " + std::to_wstring(code) + L") ===");
-        setHomeStatus(L"Falha na compilação (código " + std::to_wstring(code) + L"). Veja a aba Logs ou o log do build.");
-    }
-    refreshRunnerStatus();
-    updateControls();
-}
-
-void App::onGameDone(int code) {
-    if (gameRunner_) {
-        gameRunner_->wait();
-        gameRunner_.reset();
-    }
-    gameRunning_ = false;
-    logLine(L"=== Jogo encerrado (código " + std::to_wstring(code) + L") ===");
-    if (code == 0) setHomeStatus(L"Jogo encerrado normalmente.");
-    else setHomeStatus(L"Jogo encerrado com código " + std::to_wstring(code) + L" — veja os logs se algo falhou.");
-    updateControls();
-}
-
-void App::saveSettings() {
-    Config c = readUiConfig();
-    cfg_ = c;
-    ensureDir(paths_.savesDir);
-    std::wstring err;
-    bool ok = saveConfig(paths_.configPath, c, &err);
-    if (ok) ok = writeKeysIni(paths_.keysIniPath, c, &err);
-    if (lblConfirm_) {
-        if (ok) {
-            SYSTEMTIME st{};
-            GetLocalTime(&st);
-            wchar_t buf[128];
-            swprintf(buf, 128, L"Configurações salvas em launcher.ini e saves\\keys.ini às %02d:%02d:%02d.", st.wHour, st.wMinute, st.wSecond);
-            SetWindowTextW(lblConfirm_, buf);
-        } else {
-            SetWindowTextW(lblConfirm_, (L"Falha ao salvar: " + err).c_str());
-        }
-    }
-    setHomeStatus(ok ? L"Configurações salvas." : L"Falha ao salvar configurações — veja os logs.");
-    refreshIsoStatus();
-}
-
-void App::openKeysIni() {
-    Config c = readUiConfig();
-    cfg_ = c;
-    ensureDir(paths_.savesDir);
-    std::wstring err;
-    saveConfig(paths_.configPath, c, &err);
-    if (!writeKeysIni(paths_.keysIniPath, c, &err)) {
-        MessageBoxW(hwnd_, (L"Não foi possível gravar saves\\keys.ini:\n" + err).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
-        return;
-    }
-    openPath(paths_.keysIniPath);
-}
-
-void App::resetDefaults() {
-    Config d = defaultConfig();
-    d.iso = trim(windowText(isoEdit_));
-    d.name = cfg_.name;
-    applyConfigToUi(d);
-    if (lblConfirm_) SetWindowTextW(lblConfirm_, L"Padrões restaurados na tela (clique em \"Salvar configurações\" para gravar).");
+    onIsoChanged(found);
 }
 
 void App::openPath(const std::wstring& path) {
     HINSTANCE r = ShellExecuteW(hwnd_, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if ((INT_PTR)r <= 32) {
-        MessageBoxW(hwnd_, (L"Não foi possível abrir:\n" + path).c_str(), kGameTitle, MB_OK | MB_ICONWARNING);
-    }
+    if ((INT_PTR)r <= 32) logLine(L"Não foi possível abrir: " + path);
 }
 
 void App::openLogsFolder() {
@@ -1075,53 +1802,79 @@ void App::openLogsFolder() {
     openPath(paths_.logsDir);
 }
 
-std::wstring App::findLatestGameLog() {
-    std::wstring best;
-    fs::file_time_type bestTime{};
-    std::error_code ec;
-    for (fs::directory_iterator it(fs::path(paths_.logsDir), ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code ec2;
-        if (!it->is_regular_file(ec2)) continue;
-        std::wstring name = toLower(it->path().filename().wstring());
-        if (name.rfind(L"ps2run_", 0) != 0 || name.size() < 10 || name.substr(name.size() - 4) != L".log") continue;
-        auto t = it->last_write_time(ec2);
-        if (ec2) continue;
-        if (best.empty() || t > bestTime) {
-            best = it->path().wstring();
-            bestTime = t;
-        }
-    }
-    return best;
-}
-
-void App::openLatestGameLog() {
-    std::wstring log = findLatestGameLog();
-    if (log.empty()) {
-        std::wstring msg = L"Nenhum log do jogo (ps2run_*.log) foi encontrado em:\n";
-        msg += paths_.logsDir;
-        msg += L"\n\nEle é criado quando o jogo é iniciado.";
-        MessageBoxW(hwnd_, msg.c_str(), kGameTitle, MB_OK | MB_ICONINFORMATION);
+void App::activate(int act) {
+    if (act >= ACT_COMBO_BASE && act < ACT_COMBO_BASE + (int)CB_COUNT) {
+        openCombo(act - ACT_COMBO_BASE);
         return;
     }
-    openPath(log);
-}
-
-// ---------------------------------------------------------------------------
-// Log
-// ---------------------------------------------------------------------------
-void App::appendToEdit(HWND edit, const std::wstring& text) {
-    if (!edit || text.empty()) return;
-    int len = GetWindowTextLengthW(edit);
-    if (len > 500000) {
-        std::wstring all = windowText(edit);
-        if (all.size() > 300000) all = all.substr(all.size() - 300000);
-        SetWindowTextW(edit, all.c_str());
-        len = GetWindowTextLengthW(edit);
+    switch (act) {
+        case ACT_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
+        case ACT_MINIMIZE: ShowWindow(hwnd_, SW_MINIMIZE); break;
+        case ACT_MAXIMIZE: toggleMaximize(); break;
+        case ACT_BROWSE_ISO: onBrowseIso(); break;
+        case ACT_DETECT_ISO: onDetectIso(); break;
+        case ACT_TOGGLE_FAST:
+            cfg_.fastLoad = !cfg_.fastLoad; onConfigChanged();
+            logLine(cfg_.fastLoad ? L"Carregamento rápido ligado." : L"Carregamento rápido desligado.");
+            break;
+        case ACT_TOGGLE_PC:
+            cfg_.pcMode = !cfg_.pcMode; onConfigChanged();
+            logLine(cfg_.pcMode ? L"Modo PC ligado (textos e saves com nome PC)." : L"Modo PC desligado.");
+            break;
+        case ACT_TOGGLE_XBOX:
+            cfg_.xboxButtons = !cfg_.xboxButtons; onConfigChanged();
+            logLine(cfg_.xboxButtons ? L"Botões Xbox ligados." : L"Botões Xbox desligados.");
+            break;
+        case ACT_TOGGLE_WIDE:
+            cfg_.widescreen = !cfg_.widescreen; onConfigChanged();
+            logLine(cfg_.widescreen ? L"Widescreen 16:9 ligado." : L"Widescreen 16:9 desligado.");
+            break;
+        case ACT_TOGGLE_FULL:
+            cfg_.fullscreen = !cfg_.fullscreen; onConfigChanged();
+            logLine(cfg_.fullscreen ? L"Tela cheia ligada." : L"Tela cheia desligada.");
+            break;
+        case ACT_TOGGLE_MUSIC:
+            cfg_.music = !cfg_.music;
+            onConfigChanged();
+            logLine(cfg_.music ? L"Música do launcher ligada." : L"Música do launcher desligada.");
+            startMusicAsync();
+            break;
+        case ACT_TRACK_PREV: changeTrack(-1); break;
+        case ACT_TRACK_NEXT: changeTrack(+1); break;
+        case ACT_TOGGLE_AUTO_UPDATE:
+            cfg_.autoUpdate = !cfg_.autoUpdate;
+            onConfigChanged();
+            logLine(cfg_.autoUpdate ? L"Atualizações automáticas ligadas." : L"Atualizações automáticas desligadas.");
+            if (cfg_.autoUpdate && !updateAvailable_ && !updateChecking_) runUpdateCheck(false);
+            break;
+        case ACT_CHECK_UPDATE:
+            if (updateAvailable_ && !releaseUrl_.empty()) {
+                logLine(L"Abrindo página da nova versão: " + releaseUrl_);
+                openPath(releaseUrl_);
+            } else {
+                runUpdateCheck(true);
+            }
+            break;
+        case ACT_OPEN_REPO:
+        case ACT_OPEN_REPO_BADGE: {
+            const std::wstring url = L"https://github.com/" + std::wstring(kGithubRepo);
+            logLine(L"Abrindo GitHub: " + url);
+            openPath(url);
+            break;
+        }
+        case ACT_PLAY:
+            if (gameRunning_) stopGame(); else startGame();
+            break;
+        case ACT_BUILD: startBuild(false); break;
+        case ACT_CANCEL_BUILD: cancelBuild(); break;
+        case ACT_OPEN_LOGS: openLogsFolder(); break;
+        default: break;
     }
-    SendMessageW(edit, EM_SETSEL, (WPARAM)len, (LPARAM)len);
-    SendMessageW(edit, EM_REPLACESEL, FALSE, (LPARAM)text.c_str());
 }
 
+// ---------------------------------------------------------------------------
+// Log / atividade
+// ---------------------------------------------------------------------------
 void App::enqueueOutput(const std::wstring& raw) {
     {
         std::lock_guard<std::mutex> lock(logMutex_);
@@ -1136,6 +1889,7 @@ void App::logLine(const std::wstring& text) {
         pendingOutput_.push_back(text);
     }
     flushPendingOutput();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void App::flushPendingOutput() {
@@ -1145,12 +1899,10 @@ void App::flushPendingOutput() {
         lines.swap(pendingOutput_);
     }
     if (lines.empty()) return;
-
     SYSTEMTIME st{};
     GetLocalTime(&st);
     wchar_t ts[24];
     swprintf(ts, 24, L"[%02d:%02d:%02d] ", (int)st.wHour, (int)st.wMinute, (int)st.wSecond);
-
     std::wstring block;
     for (const auto& raw : lines) {
         std::wstring clean;
@@ -1161,22 +1913,434 @@ void App::flushPendingOutput() {
             else if (c == 0) continue;
             else clean += c;
         }
-        if (clean.size() > 4000) clean.resize(4000);
-        block += ts;
-        block += clean;
+        clean = trim(clean);
+        if (clean.empty()) continue;
+        if (clean.size() > 3000) clean.resize(3000);
+        std::wstring full = std::wstring(ts) + clean;
+        logLines_.push_back(full);
+        while (logLines_.size() > 80) logLines_.pop_front();
+        block += full;
         block += L"\r\n";
     }
-    if (sessionFile_.is_open()) {
-        sessionFile_.write(utf8Of(block).data(), (std::streamsize)utf8Of(block).size());
+    if (!block.empty() && sessionFile_.is_open()) {
+        const std::string utf8 = utf8Of(block);
+        sessionFile_.write(utf8.data(), (std::streamsize)utf8.size());
         sessionFile_.flush();
     }
-    appendToEdit(logHomeEdit_, block);
-    appendToEdit(logLogsEdit_, block);
 }
 
 // ---------------------------------------------------------------------------
-// Processos
+// Música (streams VDS da ISO -> WAV -> PlaySound em loop)
 // ---------------------------------------------------------------------------
+void App::stopMusicOnly() {
+    ++musicGen_;
+    PlaySoundW(nullptr, 0, 0);
+    musicPlaying_ = -1;
+}
+
+void App::startMusicAsync() {
+    const int gen = ++musicGen_;
+    PlaySoundW(nullptr, 0, 0);
+    musicPlaying_ = -1;
+    if (musicWorker_.joinable()) musicWorker_.join();
+    if (!cfg_.music) { musicLastLog_.clear(); InvalidateRect(hwnd_, nullptr, FALSE); return; }
+    if (cfg_.iso.empty() || !lastIso_.valid) {
+        musicCount_.store(0);
+        {
+            std::lock_guard<std::mutex> lk(musicMutex_);
+            musicReadyTrack_ = -1;
+            musicReadyWav_.clear();
+            musicError_.clear();
+        }
+        const std::wstring title = musicTrackTitle(cfg_.musicTrack);
+        const std::wstring note = L"[música] Aguardando a ISO para tocar a faixa " + std::to_wstring(cfg_.musicTrack + 1) +
+                                  (title.empty() ? L"." : L" — " + title + L".");
+        if (musicLastLog_ != note) { musicLastLog_ = note; logLine(note); }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    const std::wstring iso = cfg_.iso;
+    const int track = cfg_.musicTrack;
+    const Paths paths = paths_;
+    // Mantém a contagem de faixas quando o índice da mesma ISO já está em cache, para os botões
+    // de troca de faixa continuarem ativos enquanto a próxima faixa é decodificada.
+    if (!(musicIndexLoaded_ && musicIndexIso_ == iso)) musicCount_.store(0);
+    musicWorker_ = std::thread([this, gen, iso, track, paths]() {
+        std::vector<MusicStream> streams;
+        std::wstring err;
+        bool ok = true;
+        if (!musicIndexLoaded_ || musicIndexIso_ != iso) {
+            ok = loadMusicIndex(paths, iso, streams, &err);
+            if (musicGen_.load() != gen) return;
+            if (ok) {
+                musicStreams_ = streams;
+                musicIndexLoaded_ = true;
+                musicIndexIso_ = iso;
+                musicCount_.store((int)streams.size());
+            } else {
+                musicIndexLoaded_ = false;
+                musicStreams_.clear();
+                musicIndexIso_.clear();
+                musicCount_.store(0);
+            }
+        } else {
+            streams = musicStreams_;
+        }
+        std::wstring wav;
+        int t = -1;
+        if (ok && !streams.empty()) {
+            t = std::clamp(track, 0, (int)streams.size() - 1);
+            wchar_t name[40];
+            swprintf(name, 40, L"track_%02d.wav", t);
+            wav = joinPath(paths.musicDir, name);
+            std::wstring cacheErr;
+            const bool cacheFresh = prepareMusicCache(paths, &cacheErr);
+            if (!cacheFresh || !fileExists(wav)) ok = extractMusicTrack(iso, streams[(size_t)t], wav, &err);
+            if (!ok) {
+                if (err.empty()) err = L"Falha ao preparar a faixa " + std::to_wstring(t + 1) + L".";
+                wav.clear();
+                t = -1;
+            }
+        } else {
+            if (err.empty()) err = L"Nenhuma faixa de música encontrada na ISO.";
+            t = -1;
+        }
+        if (musicGen_.load() != gen) return;
+        {
+            std::lock_guard<std::mutex> lk(musicMutex_);
+            musicReadyWav_ = wav;
+            musicReadyTrack_ = t;
+            musicError_ = ok ? L"" : err;
+        }
+        if (!closing_.load()) PostMessageW(hwnd_, WM_APP_MUSIC, (WPARAM)gen, 0);
+    });
+}
+
+void App::onMusicReady(int gen) {
+    if (gen != musicGen_.load()) return;
+    std::wstring wav, err;
+    int track = -1;
+    {
+        std::lock_guard<std::mutex> lk(musicMutex_);
+        wav = musicReadyWav_;
+        track = musicReadyTrack_;
+        err = musicError_;
+    }
+    if (track >= 0 && !wav.empty()) {
+        bool started = false;
+        if (cfg_.music && !gameRunning_ && !closing_.load()) {
+            if (PlaySoundW(wav.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT)) {
+                musicPlaying_ = track;
+                started = true;
+            } else {
+                err = L"Falha ao tocar a faixa " + std::to_wstring(track + 1) + L".";
+            }
+        }
+        if (track != cfg_.musicTrack) {
+            cfg_.musicTrack = track;
+            persistConfigQuietly();
+        }
+        refreshSavesSize();
+        const std::wstring title = musicTrackTitle(track);
+        const std::wstring suffix = title.empty() ? L"." : (L" — " + title + L".");
+        if (!err.empty()) {
+            const std::wstring note = L"[música] " + err;
+            if (musicLastLog_ != note) { musicLastLog_ = note; logLine(note); }
+        } else {
+            const std::wstring note = started
+                ? (L"[música] Faixa " + std::to_wstring(track + 1) + L" tocando (" + fileNameOf(wav) + L")" + suffix)
+                : (gameRunning_ ? (L"[música] Faixa " + std::to_wstring(track + 1) + L" pronta (toca ao encerrar o jogo)" + suffix)
+                                : (L"[música] Faixa " + std::to_wstring(track + 1) + L" preparada" + suffix));
+            if (musicLastLog_ != note) { musicLastLog_ = note; logLine(note); }
+        }
+    } else if (!err.empty()) {
+        const std::wstring note = L"[música] " + err;
+        if (musicLastLog_ != note) { musicLastLog_ = note; logLine(note); }
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::changeTrack(int delta) {
+    if (!cfg_.music) return;
+    const int total = musicCount_.load();
+    if (total <= 1) return;
+    int t = cfg_.musicTrack + delta;
+    if (t < 0) t = total - 1;
+    if (t >= total) t = 0;
+    if (t == cfg_.musicTrack) return;
+    cfg_.musicTrack = t;
+    persistConfigQuietly();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    startMusicAsync();
+}
+
+// ---------------------------------------------------------------------------
+// Atualizações pelo GitHub
+// ---------------------------------------------------------------------------
+void App::runUpdateCheck(bool userInitiated) {
+    if (updateChecking_) return;
+    if (updateThread_.joinable()) updateThread_.join();
+    updateChecking_ = true;
+    updateUserInitiated_ = userInitiated;
+    if (userInitiated) {
+        status_ = L"Verificando atualizações no GitHub…";
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+    updateThread_ = std::thread([this]() {
+        UpdateInfo info = checkGithubUpdate(kGithubRepo);
+        {
+            std::lock_guard<std::mutex> lk(updateMutex_);
+            updateResult_ = info;
+        }
+        if (!closing_.load()) PostMessageW(hwnd_, WM_APP_UPDATE, 0, 0);
+    });
+}
+
+void App::onUpdateDone() {
+    if (updateThread_.joinable()) updateThread_.join();
+    UpdateInfo info;
+    {
+        std::lock_guard<std::mutex> lk(updateMutex_);
+        info = updateResult_;
+    }
+    updateChecking_ = false;
+    if (info.ok) {
+        updateFailed_ = false;
+        updateOk_ = true;
+        updateError_.clear();
+        if (info.updateAvailable) {
+            updateAvailable_ = true;
+            updateTag_ = info.latestTag;
+            releaseUrl_ = info.releaseUrl.empty() ? (L"https://github.com/" + std::wstring(kGithubRepo) + L"/releases") : info.releaseUrl;
+            status_ = L"Nova versão " + info.latestTag + L" disponível no GitHub — clique em \"" + updateButtonLabel() + L"\".";
+            logLine(L"Atualização disponível: " + info.latestTag + L" — " + releaseUrl_);
+        } else {
+            updateAvailable_ = false;
+            updateTag_.clear();
+            releaseUrl_.clear();
+            if (updateUserInitiated_) status_ = L"Você está na versão mais recente (" + std::wstring(kLauncherVersion) + L").";
+            logLine(L"Atualizações: a versão mais recente no GitHub é " + info.latestTag + L".");
+        }
+    } else {
+        updateAvailable_ = false;
+        updateOk_ = false;
+        updateFailed_ = true;
+        updateError_ = info.error;
+        if (updateUserInitiated_) status_ = L"Não foi possível verificar atualizações: " + info.error;
+        logLine(L"Atualizações: " + info.error);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------------------
+// Compilação e jogo
+// ---------------------------------------------------------------------------
+void App::startBuild(bool autoPlay) {
+    if (buildRunning_ || gameRunning_) return;
+    closeCombo();
+    if (cfg_.iso.empty()) {
+        MessageBoxW(hwnd_, L"Selecione a ISO de 10.000 Bullets (SLES-53481) antes de preparar o port.", kGameTitle, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    validatedIsoPath_.clear();
+    refreshDerived();
+    if (!lastIso_.valid) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        MessageBoxW(hwnd_, (L"Não é possível preparar o port:\n\n" + lastIso_.error).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (!fileExists(paths_.buildScript)) {
+        MessageBoxW(hwnd_, (L"Script de compilação não encontrado:\n" + paths_.buildScript).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
+        return;
+    }
+    ensureDir(paths_.savesDir);
+    ensureDir(paths_.logsDir);
+    persistConfigQuietly();
+
+    lastBuildLog_ = joinPath(paths_.logsDir, formatTimestamp(L"build") + L".log");
+    const std::wstring cmd = buildGameCommand(paths_, cfg_.iso, lastBuildLog_);
+    logLine(L"=== Preparação/compilação iniciada ===");
+    logLine(L"ISO: " + cfg_.iso);
+    logLine(L"Log detalhado do build: " + lastBuildLog_);
+    logLine(L"Comando: " + cmd);
+
+    buildRunner_ = std::make_unique<ProcessRunner>();
+    buildRunning_ = true;
+    pendingAutoPlay_ = autoPlay;
+    animTick_ = 0;
+    status_ = L"Compilando o port a partir da ISO… isso pode levar alguns minutos na primeira vez.";
+    if (!animTimer_) { SetTimer(hwnd_, TIMER_ANIM, 140, nullptr); animTimer_ = true; }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    HWND hwnd = hwnd_;
+    const bool ok = buildRunner_->start(cmd, paths_.rootDir, {},
+                                        [this](const std::wstring& line) { enqueueOutput(line); },
+                                        [this, hwnd](int code) {
+                                            if (!closing_.load()) PostMessageW(hwnd, WM_APP_BUILD_DONE, (WPARAM)code, 0);
+                                        });
+    if (!ok) {
+        buildRunning_ = false;
+        pendingAutoPlay_ = false;
+        buildRunner_.reset();
+        if (animTimer_) { KillTimer(hwnd_, TIMER_ANIM); animTimer_ = false; }
+        logLine(L"Falha ao iniciar o processo de compilação (powershell.exe).");
+        status_ = L"Falha ao iniciar a compilação. Verifique se o PowerShell está disponível.";
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        MessageBoxW(hwnd_, L"Não foi possível iniciar o processo de compilação (powershell.exe).", kGameTitle, MB_OK | MB_ICONERROR);
+    }
+}
+
+void App::cancelBuild() {
+    if (!buildRunning_ || !buildRunner_) return;
+    if (MessageBoxW(hwnd_, L"Cancelar a preparação/compilação em andamento?", kGameTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    logLine(L"Cancelamento solicitado…");
+    status_ = L"Cancelando compilação…";
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    buildRunner_->cancel();
+}
+
+void App::startGame() {
+    if (buildRunning_ || gameRunning_) return;
+    closeCombo();
+    if (cfg_.iso.empty()) {
+        MessageBoxW(hwnd_, L"Selecione a ISO de 10.000 Bullets (SLES-53481) antes de jogar.", kGameTitle, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    validatedIsoPath_.clear();
+    refreshDerived();
+    if (!lastIso_.valid) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        MessageBoxW(hwnd_, (L"Não é possível jogar:\n\n" + lastIso_.error).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
+        return;
+    }
+    ensureDir(paths_.savesDir);
+    ensureDir(paths_.logsDir);
+    std::wstring err;
+    if (!saveConfig(paths_.configPath, cfg_, &err)) logLine(L"Falha ao gravar launcher.ini: " + err);
+    if (!writeKeysIni(paths_.keysIniPath, cfg_, &err)) {
+        logLine(L"Falha ao gravar keys.ini: " + err);
+        MessageBoxW(hwnd_, (L"Não foi possível gravar saves\\keys.ini:\n" + err).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    const Paths p = resolvePaths(exePath_, paths_.configPath, cfg_);
+    // Preparações do lançamento (na máquina do usuário, sem tocar na ISO nem no ELF):
+    //  - Modo PC: gera saves\mempatch_pc.txt a partir do ELF extraído (mensagens de save com "PC");
+    //  - Botões Xbox: sincroniza pack\xbox -> saves\texpack.
+    if (cfg_.pcMode) {
+        const std::wstring elf = elfPathFor(p, lastIso_);
+        std::wstring perr;
+        if (!elf.empty() && fileExists(elf)) {
+            if (!generatePcMempatch(elf, p.mempatchPath, &perr))
+                logLine(L"Modo PC: mempatch não gerado (" + perr + L").");
+        } else {
+            logLine(L"Modo PC: executável do jogo não encontrado em " + elf + L"; mempatch não gerado.");
+        }
+    }
+    if (cfg_.xboxButtons) {
+        std::wstring xerr;
+        if (!syncXboxPack(p, &xerr)) logLine(L"Botões Xbox: " + xerr);
+    }
+    const LaunchPlan plan = buildLaunchPlan(p, cfg_, lastIso_, true);
+    if (!plan.ok) {
+        if (fileExists(paths_.buildScript)) {
+            const std::wstring ask = plan.error + L"\n\nDeseja preparar e compilar o port agora?";
+            if (MessageBoxW(hwnd_, ask.c_str(), kGameTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) startBuild(true);
+        } else {
+            MessageBoxW(hwnd_, plan.error.c_str(), kGameTitle, MB_OK | MB_ICONERROR);
+        }
+        return;
+    }
+
+    const std::wstring cmd = quoteArg(plan.exe) + L" " + plan.args;
+    logLine(L"=== Jogo iniciado ===");
+    logLine(L"Comando: " + cmd);
+
+    stopMusicOnly();
+    gameRunner_ = std::make_unique<ProcessRunner>();
+    gameRunning_ = true;
+    status_ = L"Jogo em execução — use F1 na janela do jogo para o menu rápido (salvar, carregar, tela, som, teclas, sair).";
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    HWND hwnd = hwnd_;
+    const bool ok = gameRunner_->start(cmd, plan.workDir, plan.env,
+                                       [this](const std::wstring& line) { enqueueOutput(line); },
+                                       [this, hwnd](int code) {
+                                           if (!closing_.load()) PostMessageW(hwnd, WM_APP_GAME_DONE, (WPARAM)code, 0);
+                                       });
+    if (!ok) {
+        gameRunning_ = false;
+        gameStartTick_ = 0;
+        gameRunner_.reset();
+        logLine(L"Falha ao iniciar o runner do jogo.");
+        status_ = L"Falha ao iniciar o jogo. Veja em Abrir logs.";
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        MessageBoxW(hwnd_, (L"Não foi possível iniciar o jogo:\n" + plan.exe).c_str(), kGameTitle, MB_OK | MB_ICONERROR);
+        return;
+    }
+    gameStartTick_ = GetTickCount64();
+    cfg_.lastPlayed = (long long)std::time(nullptr);
+    persistConfigQuietly();
+    ShowWindow(hwnd_, SW_MINIMIZE);
+}
+
+void App::stopGame() {
+    if (!gameRunning_ || !gameRunner_) return;
+    if (MessageBoxW(hwnd_, L"Encerrar o jogo em execução?", kGameTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    logLine(L"Encerramento do jogo solicitado…");
+    status_ = L"Encerrando o jogo…";
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    gameRunner_->cancel();
+}
+
+void App::onBuildDone(int code) {
+    if (animTimer_) { KillTimer(hwnd_, TIMER_ANIM); animTimer_ = false; }
+    if (buildRunner_) {
+        buildRunner_->wait();
+        buildRunner_.reset();
+    }
+    buildRunning_ = false;
+    validatedIsoPath_.clear();
+    refreshDerived();
+    if (code == 0) {
+        logLine(L"=== Compilação concluída com sucesso ===");
+        if (pendingAutoPlay_) {
+            pendingAutoPlay_ = false;
+            status_ = L"Compilação concluída. Iniciando o jogo…";
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            startGame();
+            return;
+        }
+        status_ = L"Compilação concluída! Clique em JOGAR para iniciar o jogo.";
+    } else {
+        pendingAutoPlay_ = false;
+        logLine(L"=== Compilação não concluída (código " + std::to_wstring(code) + L") ===");
+        status_ = L"Compilação não concluída (código " + std::to_wstring(code) + L"). Veja em Abrir logs.";
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::onGameDone(int code) {
+    addPlayTime();
+    if (gameRunner_) {
+        gameRunner_->wait();
+        gameRunner_.reset();
+    }
+    gameRunning_ = false;
+    refreshSavesSize();
+    logLine(L"=== Jogo encerrado (código " + std::to_wstring(code) + L") ===");
+    status_ = code == 0 ? L"Jogo encerrado. Pronto para jogar de novo quando quiser."
+                        : (L"Jogo encerrado (código " + std::to_wstring(code) + L") — veja em Abrir logs se algo falhou.");
+    if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+    ShowWindow(hwnd_, SW_SHOW);
+    SetForegroundWindow(hwnd_);
+    if (cfg_.music) {
+        musicLastLog_.clear();
+        startMusicAsync();
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 bool App::confirmClose() {
     if (buildRunning_) {
         if (MessageBoxW(hwnd_, L"Há uma compilação em andamento. Deseja cancelar e sair?", kGameTitle, MB_YESNO | MB_ICONQUESTION) != IDYES)
@@ -1189,137 +2353,117 @@ bool App::confirmClose() {
     return true;
 }
 
-void App::drawPlayButton(const DRAWITEMSTRUCT* dis) {
-    bool disabled = (dis->itemState & ODS_DISABLED) != 0;
-    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
-    COLORREF bg;
-    if (disabled) bg = RGB(160, 163, 170);
-    else if (gameRunning_) bg = pressed ? RGB(30, 41, 59) : RGB(51, 65, 85);
-    else bg = pressed ? RGB(140, 20, 20) : RGB(185, 28, 28);
-    HBRUSH br = CreateSolidBrush(bg);
-    FillRect(dis->hDC, &dis->rcItem, br);
-    DeleteObject(br);
-    wchar_t text[64] = L"";
-    GetWindowTextW(dis->hwndItem, text, 64);
-    HGDIOBJ old = SelectObject(dis->hDC, fontPlay_);
-    SetBkMode(dis->hDC, TRANSPARENT);
-    SetTextColor(dis->hDC, RGB(255, 255, 255));
-    RECT tr = dis->rcItem;
-    DrawTextW(dis->hDC, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dis->hDC, old);
-    if (dis->itemState & ODS_FOCUS) DrawFocusRect(dis->hDC, &dis->rcItem);
+// ---------------------------------------------------------------------------
+// Entrada do usuário
+// ---------------------------------------------------------------------------
+void App::onMouseMove(float x, float y) {
+    if (!tracking_) {
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd_;
+        TrackMouseEvent(&tme);
+        tracking_ = true;
+    }
+    if (openCombo_ >= 0) {
+        int ph = -1;
+        for (const PopupItem& it : popupItems_)
+            if (x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h) { ph = it.index; break; }
+        if (ph != popupHover_) { popupHover_ = ph; InvalidateRect(hwnd_, nullptr, FALSE); }
+        return;
+    }
+    const int h = hotAt(x, y);
+    if (h != hover_) { hover_ = h; InvalidateRect(hwnd_, nullptr, FALSE); }
+}
+
+void App::onLButtonDown(float x, float y, LPARAM lp) {
+    (void)lp;
+    SetFocus(hwnd_);
+    if (openCombo_ >= 0) {
+        int ph = -1;
+        for (const PopupItem& it : popupItems_)
+            if (x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h) { ph = it.index; break; }
+        if (ph >= 0) {
+            std::vector<Opt> opts;
+            int sel = 0;
+            getComboOptions(openCombo_, opts, sel);
+            const int id = openCombo_;
+            closeCombo();
+            if (ph < (int)opts.size()) applyComboValue(id, opts[(size_t)ph].value);
+        } else {
+            closeCombo(); // clique fora apenas fecha o menu
+        }
+        return;
+    }
+    const int h = hotAt(x, y);
+    if (h != ACT_NONE) {
+        pressed_ = h;
+        SetCapture(hwnd_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (y < kTitleH && !maximized_) {
+        // Arrastar a janela pela barra de título própria
+        POINT sp{(int)std::lround(x * scale_ + offX_), (int)std::lround(y * scale_ + offY_)};
+        ClientToScreen(hwnd_, &sp);
+        ReleaseCapture();
+        SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(sp.x, sp.y));
+    }
+}
+
+void App::onLButtonUp(float x, float y) {
+    if (pressed_ == ACT_NONE) return;
+    const int act = pressed_;
+    pressed_ = ACT_NONE;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (hotAt(x, y) == act) activate(act);
+}
+
+void App::onSetCursor() {
+    const bool clickable = openCombo_ >= 0 ? (popupHover_ >= 0) : (hover_ != ACT_NONE);
+    SetCursor(LoadCursorW(nullptr, clickable ? IDC_HAND : IDC_ARROW));
 }
 
 // ---------------------------------------------------------------------------
-// Mensagens
+// Inicialização / mensagens
 // ---------------------------------------------------------------------------
 LRESULT App::onCreate() {
-    dpi_ = 96;
-    if (HDC hdc = GetDC(hwnd_)) {
-        dpi_ = GetDeviceCaps(hdc, LOGPIXELSX);
-        ReleaseDC(hwnd_, hdc);
-    }
-    if (dpi_ <= 0) dpi_ = 96;
-    scale_ = (double)dpi_ / 96.0;
-
-    std::wstring configPath = configPathOverride_.empty() ? joinPath(parentDir(exePath_), L"launcher.ini") : configPathOverride_;
+    cfgPath_ = configPathOverride_.empty() ? joinPath(parentDir(exePath_), L"launcher.ini") : configPathOverride_;
     Config loaded;
     std::wstring loadErr;
-    bool loadOk = loadConfig(configPath, loaded, &loadErr);
+    const bool loadOk = loadConfig(cfgPath_, loaded, &loadErr);
     cfg_ = loaded;
-    paths_ = resolvePaths(exePath_, configPath, cfg_);
-
+    paths_ = resolvePaths(exePath_, cfgPath_, cfg_);
     ensureDir(paths_.savesDir);
     ensureDir(paths_.logsDir);
     sessionLogPath_ = joinPath(paths_.logsDir, formatTimestamp(L"launcher") + L".log");
     sessionFile_.open(fs::path(sessionLogPath_), std::ios::binary | std::ios::app);
 
-    createFonts();
-    createControls();
-
     if (loaded.iso.empty() || !validateIso(loaded.iso).valid) {
-        std::wstring found = findLikelyIso(loaded.iso);
-        if (!found.empty()) {
-            loaded.iso = found;
-            cfg_ = loaded;
-            normalizeConfig(cfg_);
-            saveConfig(configPath, cfg_);
-        }
+        const std::wstring found = findLikelyIso(loaded.iso);
+        if (!found.empty()) { loaded.iso = found; saveConfig(cfgPath_, loaded); }
     }
     cfg_ = loaded;
     normalizeConfig(cfg_);
-    paths_ = resolvePaths(exePath_, configPath, cfg_);
+    paths_ = resolvePaths(exePath_, cfgPath_, cfg_);
 
-    applyConfigToUi(cfg_);
-    refreshIsoStatus();
-    updateControls();
-    showTab(0);
-    layout();
-
+    initGraphics();
+    loadHero();
+    refreshDerived();
     if (!fileExists(paths_.keysIniPath)) writeKeysIni(paths_.keysIniPath, cfg_);
+    status_ = defaultStatus();
 
     logLine(L"BulletsRecomp Launcher " + std::wstring(kLauncherVersion) + L" iniciado.");
     if (!loadOk) logLine(L"Falha ao ler launcher.ini: " + loadErr);
     logLine(L"Pasta do launcher: " + paths_.rootDir);
-    logLine(L"Arquivo de log da sessão: " + sessionLogPath_);
-    if (lastIso_.valid) logLine(L"ISO selecionada: " + cfg_.iso);
+    logLine(L"Log da sessão: " + sessionLogPath_);
+    if (lastIso_.valid) logLine(L"ISO: " + cfg_.iso);
     else logLine(L"ISO ainda não selecionada ou inválida.");
-    setHomeStatus(L"Pronto. Selecione a ISO PAL de 10.000 Bullets e clique em Preparar / Compilar ou Jogar.");
-    return 0;
-}
 
-void App::onCommand(int id, int code, HWND ctl) {
-    switch (id) {
-        case IDC_ISO_EDIT:
-            if (code == EN_CHANGE && !suppressIsoChange_) refreshIsoStatus();
-            break;
-        case IDC_ISO_BROWSE:
-            if (code == BN_CLICKED) onBrowseIso();
-            break;
-        case IDC_ISO_DETECT:
-            if (code == BN_CLICKED) onDetectIso();
-            break;
-        case IDC_BTN_PLAY:
-            if (code == BN_CLICKED) {
-                if (gameRunning_) stopGame();
-                else startGame();
-            }
-            break;
-        case IDC_BTN_BUILD:
-            if (code == BN_CLICKED) startBuild();
-            break;
-        case IDC_BTN_CANCEL:
-            if (code == BN_CLICKED) cancelBuild();
-            break;
-        case IDC_CFG_RENDERER:
-            if (code == CBN_SELCHANGE) {
-                int cur = scaleFromCombo();
-                int ridx = (int)SendMessageW(cbRenderer_, CB_GETCURSEL, 0, 0);
-                fillScaleCombo(ridx, cur);
-            }
-            break;
-        case IDC_CFG_SAVE:
-            if (code == BN_CLICKED) saveSettings();
-            break;
-        case IDC_CFG_OPEN_KEYS:
-            if (code == BN_CLICKED) openKeysIni();
-            break;
-        case IDC_CFG_RESET:
-            if (code == BN_CLICKED) resetDefaults();
-            break;
-        case IDC_LOGS_OPEN_DIR:
-            if (code == BN_CLICKED) openLogsFolder();
-            break;
-        case IDC_LOGS_OPEN_GAME:
-            if (code == BN_CLICKED) openLatestGameLog();
-            break;
-        case IDC_LOGS_CLEAR:
-            if (code == BN_CLICKED) SetWindowTextW(logLogsEdit_, L"");
-            break;
-        default:
-            (void)ctl;
-            break;
-    }
+    startMusicAsync();
+    if (cfg_.autoUpdate) runUpdateCheck(false);
+    return 0;
 }
 
 LRESULT App::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
@@ -1327,134 +2471,125 @@ LRESULT App::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CREATE:
             return onCreate();
 
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT:
+            paint();
+            return 0;
+
         case WM_SIZE:
-            if (wp != SIZE_MINIMIZED) layout();
+            if (wp != SIZE_MINIMIZED) {
+                layoutForClient(LOWORD(lp), HIWORD(lp));
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
             return 0;
 
-        case WM_GETMINMAXINFO: {
-            auto* mmi = (MINMAXINFO*)lp;
-            RECT r = {0, 0, S(860), S(620)};
-            AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
-            mmi->ptMinTrackSize.x = r.right - r.left;
-            mmi->ptMinTrackSize.y = r.bottom - r.top;
+        case WM_MOUSEMOVE:
+            onMouseMove(((float)GET_X_LPARAM(lp) - offX_) / scale_, ((float)GET_Y_LPARAM(lp) - offY_) / scale_);
             return 0;
-        }
 
-        case WM_NOTIFY: {
-            const NMHDR* nm = (const NMHDR*)lp;
-            if (nm && nm->hwndFrom == tabs_ && nm->code == TCN_SELCHANGE) {
-                int sel = TabCtrl_GetCurSel(tabs_);
-                if (sel >= 0 && sel < 4) {
-                    activeTab_ = sel;
-                    updatePageVisibility();
+        case WM_MOUSELEAVE:
+            tracking_ = false;
+            if (hover_ != ACT_NONE || popupHover_ >= 0) {
+                hover_ = ACT_NONE;
+                popupHover_ = -1;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+
+        case WM_LBUTTONDOWN:
+            onLButtonDown(((float)GET_X_LPARAM(lp) - offX_) / scale_, ((float)GET_Y_LPARAM(lp) - offY_) / scale_, lp);
+            return 0;
+
+        case WM_LBUTTONUP:
+            onLButtonUp(((float)GET_X_LPARAM(lp) - offX_) / scale_, ((float)GET_Y_LPARAM(lp) - offY_) / scale_);
+            return 0;
+
+        case WM_LBUTTONDBLCLK:
+            return 0;
+
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) { onSetCursor(); return TRUE; }
+            break;
+
+        case WM_KEYDOWN:
+            if (wp == VK_F11) { toggleMaximize(); return 0; }
+            if (wp == VK_ESCAPE && openCombo_ >= 0) { closeCombo(); return 0; }
+            if (wp == VK_RETURN || wp == VK_SPACE) {
+                if (openCombo_ >= 0) {
+                    std::vector<Opt> opts;
+                    int sel = 0;
+                    getComboOptions(openCombo_, opts, sel);
+                    const int id = openCombo_;
+                    closeCombo();
+                    if (sel >= 0 && sel < (int)opts.size()) applyComboValue(id, opts[(size_t)sel].value);
+                    return 0;
                 }
+            }
+            break;
+
+        case WM_TIMER:
+            if (wp == TIMER_ANIM) {
+                animTick_++;
+                InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
             }
             break;
-        }
 
-        case WM_COMMAND:
-            onCommand((int)LOWORD(wp), (int)HIWORD(wp), (HWND)lp);
-            return 0;
-
-        case WM_HSCROLL:
-            if ((HWND)lp == trackVolume_) updateVolumeLabel();
-            return 0;
-
-        case WM_DRAWITEM: {
-            const DRAWITEMSTRUCT* dis = (const DRAWITEMSTRUCT*)lp;
-            if (dis && dis->CtlID == IDC_BTN_PLAY) {
-                drawPlayButton(dis);
-                return TRUE;
-            }
-            break;
-        }
-
-        case WM_CTLCOLORSTATIC: {
-            HDC hdc = (HDC)wp;
-            HWND ctl = (HWND)lp;
-            int id = ctl ? GetDlgCtrlID(ctl) : 0;
-            if (ctl == logHomeEdit_ || ctl == logLogsEdit_ || ctl == aboutEdit_) {
-                SetTextColor(hdc, RGB(17, 24, 39));
-                SetBkColor(hdc, RGB(255, 255, 255));
-                SetBkMode(hdc, OPAQUE);
-                return (LRESULT)(INT_PTR)GetStockObject(WHITE_BRUSH);
-            }
-            HBRUSH bg = GetSysColorBrush(COLOR_BTNFACE);
-            if (id == IDC_TITLE) {
-                SetTextColor(hdc, RGB(185, 28, 28));
-                SetBkMode(hdc, TRANSPARENT);
-                return (LRESULT)(INT_PTR)bg;
-            }
-            if (id == IDC_SUBTITLE) {
-                SetTextColor(hdc, RGB(75, 85, 99));
-                SetBkMode(hdc, TRANSPARENT);
-                return (LRESULT)(INT_PTR)bg;
-            }
-            if (id == IDC_ISO_STATUS) {
-                COLORREF col = isoState_ == 1 ? RGB(21, 128, 61) : isoState_ == 2 ? RGB(185, 28, 28) : RGB(55, 65, 81);
-                SetTextColor(hdc, col);
-                SetBkMode(hdc, TRANSPARENT);
-                return (LRESULT)(INT_PTR)bg;
-            }
-            if (id == IDC_RUNNER_STATUS) {
-                COLORREF col = runnerState_ == 1 ? RGB(21, 128, 61) : runnerState_ == 2 ? RGB(146, 64, 14) : RGB(75, 85, 99);
-                SetTextColor(hdc, col);
-                SetBkMode(hdc, TRANSPARENT);
-                return (LRESULT)(INT_PTR)bg;
-            }
-            if (id == IDC_CFG_CONFIRM) {
-                SetTextColor(hdc, RGB(21, 128, 61));
-                SetBkMode(hdc, TRANSPARENT);
-                return (LRESULT)(INT_PTR)bg;
-            }
-            if (id == IDC_CFG_HINT || id == IDC_STATUS_HOME || id == IDC_LBL_ISO || id == IDC_LBL_ACTIVITY || id == IDC_LOGS_LABEL) {
-                SetTextColor(hdc, RGB(55, 65, 81));
-                SetBkMode(hdc, TRANSPARENT);
-                return (LRESULT)(INT_PTR)bg;
-            }
-            // Demais estáticos (rótulos, grupos e checkboxes): comportamento padrão do Windows,
-            // que respeita o tema e evita faixas de fundo atrás dos textos.
-            return DefWindowProcW(hwnd_, msg, wp, lp);
-        }
-
-        case WM_APP_LOG:
-            logPosted_.store(false);
+        case WM_APP_LOG: {
             flushPendingOutput();
+            logPosted_.store(false);
+            bool more = false;
+            { std::lock_guard<std::mutex> lk(logMutex_); more = !pendingOutput_.empty(); }
+            if (more && !logPosted_.exchange(true)) PostMessageW(hwnd_, WM_APP_LOG, 0, 0);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_APP_MUSIC:
+            onMusicReady((int)wp);
+            return 0;
+
+        case WM_APP_UPDATE:
+            onUpdateDone();
             return 0;
 
         case WM_APP_BUILD_DONE:
             flushPendingOutput();
+            logPosted_.store(false);
             onBuildDone((int)wp);
             return 0;
 
         case WM_APP_GAME_DONE:
             flushPendingOutput();
+            logPosted_.store(false);
             onGameDone((int)wp);
             return 0;
 
-        case WM_CLOSE:
+        case WM_CLOSE: {
+            if (openCombo_ >= 0) closeCombo();
             if (!confirmClose()) return 0;
+            addPlayTime();
             closing_.store(true);
-            if (buildRunner_) {
-                buildRunner_->cancel();
-                buildRunner_->wait();
-                buildRunner_.reset();
-            }
-            if (gameRunner_) {
-                gameRunner_->cancel();
-                gameRunner_->wait();
-                gameRunner_.reset();
-            }
+            if (animTimer_) { KillTimer(hwnd_, TIMER_ANIM); animTimer_ = false; }
+            ++musicGen_;
+            PlaySoundW(nullptr, 0, 0);
+            if (buildRunner_) { buildRunner_->cancel(); buildRunner_->wait(); buildRunner_.reset(); }
+            if (gameRunner_) { gameRunner_->cancel(); gameRunner_->wait(); gameRunner_.reset(); }
+            if (musicWorker_.joinable()) musicWorker_.join();
+            if (updateThread_.joinable()) updateThread_.join();
             buildRunning_ = false;
             gameRunning_ = false;
             persistConfigQuietly();
             if (sessionFile_.is_open()) {
-                sessionFile_.write(utf8Of(L"[launcher] encerrado\r\n").data(), (std::streamsize)utf8Of(L"[launcher] encerrado\r\n").size());
+                const std::string end = utf8Of(L"[launcher] encerrado\r\n");
+                sessionFile_.write(end.data(), (std::streamsize)end.size());
                 sessionFile_.flush();
             }
             DestroyWindow(hwnd_);
             return 0;
+        }
 
         case WM_DESTROY:
             if (sessionFile_.is_open()) sessionFile_.close();
@@ -1477,64 +2612,6 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (app) return app->handleMessage(msg, wp, lp);
     return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-App::~App() {
-    if (buildRunner_) { buildRunner_->cancel(); buildRunner_->wait(); }
-    if (gameRunner_) { gameRunner_->cancel(); gameRunner_->wait(); }
-    if (sessionFile_.is_open()) sessionFile_.close();
-    auto delFont = [](HFONT& f) { if (f) { DeleteObject(f); f = nullptr; } };
-    delFont(fontUi_); delFont(fontBold_); delFont(fontTitle_); delFont(fontSubtitle_); delFont(fontMono_); delFont(fontPlay_);
-    if (iconSmall_) DestroyIcon(iconSmall_);
-    if (iconBig_) DestroyIcon(iconBig_);
-}
-
-bool App::create(int nCmdShow, std::wstring& error) {
-    (void)nCmdShow;
-    iconBig_ = (HICON)LoadImageW(hinst_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
-    iconSmall_ = (HICON)LoadImageW(hinst_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
-    if (!iconBig_) iconBig_ = LoadIconW(nullptr, IDI_APPLICATION);
-    if (!iconSmall_) iconSmall_ = LoadIconW(nullptr, IDI_APPLICATION);
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = &App::WndProc;
-    wc.hInstance = hinst_;
-    wc.hIcon = iconBig_;
-    wc.hIconSm = iconSmall_;
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
-    wc.lpszClassName = L"BulletsRecompLauncherWindow";
-    if (!RegisterClassExW(&wc)) {
-        error = L"Falha ao registrar a classe da janela.";
-        return false;
-    }
-
-    RECT r = {0, 0, 900, 660};
-    AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    int w = r.right - r.left, h = r.bottom - r.top;
-    RECT wa{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    int x = wa.left + ((wa.right - wa.left) - w) / 2;
-    int y = wa.top + ((wa.bottom - wa.top) - h) / 2;
-
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, appTitle().c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                x, y, w, h, nullptr, nullptr, hinst_, this);
-    if (!hwnd) {
-        error = L"Falha ao criar a janela do launcher.";
-        return false;
-    }
-    return true;
-}
-
-int App::run() {
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-    return (int)msg.wParam;
 }
 
 std::wstring parseArgValue(int argc, wchar_t** argv, const wchar_t* name, bool& present) {
@@ -1573,44 +2650,47 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return buf;
     };
 
-    std::wstring exePath = getExe();
-    std::wstring exeDir = parentDir(exePath);
+    const std::wstring exePath = getExe();
+    const std::wstring exeDir = parentDir(exePath);
 
     bool reportPresent = false, configPresent = false;
     std::wstring reportPath, configOverride;
+    bool selftest = false;
     if (argv) {
         reportPath = parseArgValue(argc, argv, L"--report", reportPresent);
         configOverride = parseArgValue(argc, argv, L"--config", configPresent);
-    }
-
-    bool selftest = false;
-    if (argv) {
-        for (int i = 1; i < argc; ++i) {
+        for (int i = 1; i < argc; ++i)
             if (wcscmp(argv[i], L"--selftest") == 0) selftest = true;
-        }
     }
 
-    int rc = 0;
     if (selftest) {
-        rc = br::runSelfTest(exeDir, configPresent ? configOverride : L"", reportPath);
+        const int rc = br::runSelfTest(exeDir, configPresent ? configOverride : L"", reportPath);
         if (argv) LocalFree(argv);
         return rc;
     }
-
     if (argv) LocalFree(argv);
 
-    INITCOMMONCONTROLSEX icc{};
-    icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES;
-    InitCommonControlsEx(&icc);
-
-    App app(hInstance, exePath, configPresent ? configOverride : L"");
-    std::wstring error;
-    if (!app.create(nCmdShow, error)) {
-        MessageBoxW(nullptr, error.c_str(), L"10.000 Bullets — BulletsRecomp", MB_OK | MB_ICONERROR);
+    gd::GdiplusStartupInput gsi;
+    ULONG_PTR gdipToken = 0;
+    if (gd::GdiplusStartup(&gdipToken, &gsi, nullptr) != gd::Ok) {
+        MessageBoxW(nullptr, L"Falha ao iniciar o GDI+.", L"10.000 Bullets — Launcher", MB_OK | MB_ICONERROR);
         return 1;
     }
-    ShowWindow(app.hwnd(), nCmdShow);
-    UpdateWindow(app.hwnd());
-    return app.run();
+
+    int rc = 0;
+    {
+        App app(hInstance, exePath, configPresent ? configOverride : L"");
+        std::wstring error;
+        if (!app.create(error)) {
+            MessageBoxW(nullptr, error.c_str(), L"10.000 Bullets — Launcher", MB_OK | MB_ICONERROR);
+            rc = 1;
+        } else {
+            ShowWindow(app.hwnd(), nCmdShow == SW_SHOWDEFAULT ? SW_SHOWNORMAL : nCmdShow);
+            UpdateWindow(app.hwnd());
+            rc = app.run();
+        }
+    }
+
+    gd::GdiplusShutdown(gdipToken);
+    return rc;
 }

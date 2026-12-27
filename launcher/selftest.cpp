@@ -1,5 +1,5 @@
 // Autoteste do launcher (--selftest). Não abre janela; testa o núcleo (INI, ISO, keys.ini,
-// linha de comando, execução de processo) e grava um relatório texto.
+// linha de comando, mempatch PC, pack Xbox, música VDS, atualização GitHub, processos) e grava um relatório texto.
 #include "core.hpp"
 
 #ifndef NOMINMAX
@@ -10,8 +10,11 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -47,6 +50,10 @@ struct Report {
 
 static bool contains(const std::wstring& hay, const std::wstring& needle) {
     return hay.find(needle) != std::wstring::npos;
+}
+
+static bool startsWith(const std::wstring& hay, const std::wstring& prefix) {
+    return hay.size() >= prefix.size() && hay.compare(0, prefix.size(), prefix) == 0;
 }
 
 static size_t countOccurrences(const std::wstring& hay, const std::wstring& needle) {
@@ -89,6 +96,62 @@ static std::wstring makeTempRoot() {
     return joinPath(base, L"BulletsRecomp-selftest-" + std::to_wstring((unsigned long)GetCurrentProcessId()));
 }
 
+static std::string readBytes(const std::wstring& path, size_t maxBytes = (size_t)-1) {
+    std::ifstream f(fs::path(path), std::ios::binary);
+    if (!f) return std::string();
+    std::string s;
+    f.seekg(0, std::ios::end);
+    std::streamoff sz = f.tellg();
+    if (sz < 0) return std::string();
+    f.seekg(0, std::ios::beg);
+    size_t want = (size_t)sz;
+    if (want > maxBytes) want = maxBytes;
+    s.resize(want);
+    if (want) f.read(s.data(), (std::streamsize)want);
+    return s;
+}
+
+static std::wstring normalizeTextForCompare(const std::wstring& in) {
+    std::wstring s = in;
+    if (!s.empty() && s[0] == 0xFEFF) s.erase(0, 1);
+    std::wstring out;
+    out.reserve(s.size());
+    for (wchar_t c : s) {
+        if (c == L'\r') continue;
+        out += c;
+    }
+    while (!out.empty() && (out.back() == L'\n' || out.back() == L' ' || out.back() == L'\t')) out.pop_back();
+    return out;
+}
+
+static std::uint32_t rd32at(const std::string& b, size_t off) {
+    if (off + 4 > b.size()) return 0;
+    return (std::uint32_t)(std::uint8_t)b[off] | ((std::uint32_t)(std::uint8_t)b[off + 1] << 8) |
+           ((std::uint32_t)(std::uint8_t)b[off + 2] << 16) | ((std::uint32_t)(std::uint8_t)b[off + 3] << 24);
+}
+
+static std::uint16_t rd16at(const std::string& b, size_t off) {
+    if (off + 2 > b.size()) return 0;
+    return (std::uint16_t)((std::uint8_t)b[off] | ((std::uint16_t)(std::uint8_t)b[off + 1] << 8));
+}
+
+static std::wstring envValue(const LaunchPlan& p, const std::wstring& key, bool& found) {
+    found = false;
+    for (const auto& [k, v] : p.env) {
+        if (k == key) { found = true; return v; }
+    }
+    return std::wstring();
+}
+
+static bool isHex(const std::wstring& s) {
+    if (s.empty()) return false;
+    for (wchar_t c : s) {
+        const bool ok = (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F') || (c >= L'a' && c <= L'f');
+        if (!ok) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, const std::wstring& reportPath) {
@@ -117,6 +180,14 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && quoteArg(L"a\"b") == L"\"a\\\"b\"";
         r.check(ok, L"quote-args", L"aspas e barras invertidas finais ok", L"quoteArg devolveu valor inesperado");
     }
+    {
+        bool ok = serialFromBootFile(L"SLES_534.81;1") == L"SLES-53481";
+        ok = ok && serialFromBootFile(L"cdrom0:\\SLES_534.81;1") == L"SLES-53481";
+        ok = ok && serialFromBootFile(L"sles_534.81") == L"SLES-53481";
+        ok = ok && serialFromBootFile(L"SLUS_200.00") == L"SLUS-20000";
+        ok = ok && serialFromBootFile(L"lixo") == L"";
+        r.check(ok, L"serial-bootfile", L"serial extraído do nome do executável (BOOT2)", L"serialFromBootFile devolveu valor inesperado");
+    }
 
     // 2. launcher.ini ---------------------------------------------------------
     const std::wstring iniPath = joinPath(tmpRoot, L"launcher.ini");
@@ -136,6 +207,15 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
     sample.runAhead = 2;
     sample.eeSpeed = 200;
     sample.language = L"fr";
+    sample.fastLoad = false;
+    sample.pcMode = false;
+    sample.xboxButtons = false;
+    sample.skillPoints = 12345;
+    sample.music = false;
+    sample.musicTrack = 4;
+    sample.autoUpdate = false;
+    sample.playSeconds = 4567;
+    sample.lastPlayed = 1766800000LL;
     {
         std::wstring err;
         bool saved = saveConfig(iniPath, sample, &err);
@@ -144,18 +224,47 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         bool same = okLoad && loaded.iso == sample.iso && loaded.name == sample.name && loaded.renderer == L"pcsx2" && loaded.scale == 6 &&
                     loaded.widescreen && loaded.fullscreen && loaded.look == L"crisp_edges" && loaded.sharp2d == L"sharpest" &&
                     loaded.deinterlace == L"blend" && loaded.presentMode == L"fifo" && loaded.volume == 73 && loaded.mute &&
-                    loaded.muteBackground && loaded.runAhead == 2 && loaded.eeSpeed == 200 && loaded.language == L"fr";
-        r.check(same, L"config-roundtrip", L"launcher.ini gravado e relido com todos os campos", saved ? L"valores relidos diferentes do gravado" : (L"falha ao gravar: " + err));
+                    loaded.muteBackground && loaded.runAhead == 2 && loaded.eeSpeed == 200 && loaded.language == L"fr" &&
+                    !loaded.fastLoad && !loaded.pcMode && !loaded.xboxButtons && loaded.skillPoints == 12345 &&
+                    !loaded.music && loaded.musicTrack == 4 && !loaded.autoUpdate &&
+                    loaded.playSeconds == 4567 && loaded.lastPlayed == 1766800000LL;
+        r.check(same, L"config-roundtrip", L"launcher.ini gravado e relido com todos os campos (inclui [launch]/[mods]/[launcher])", saved ? L"valores relidos diferentes do gravado" : (L"falha ao gravar: " + err));
     }
     {
         Config loaded;
         std::wstring err;
         bool ok = loadConfig(joinPath(tmpRoot, L"nao-existe.ini"), loaded, &err);
-        ok = ok && loaded.renderer == L"classic" && loaded.scale == 1 && !loaded.widescreen && !loaded.fullscreen &&
+        ok = ok && loaded.renderer == L"pcsx2" && loaded.scale == 1 && !loaded.widescreen && !loaded.fullscreen &&
              loaded.look == L"sharp_edges" && loaded.sharp2d == L"sharp" && loaded.deinterlace == L"auto" &&
              loaded.presentMode == L"auto" && loaded.volume == 100 && !loaded.mute && !loaded.muteBackground &&
-             loaded.runAhead == 0 && loaded.eeSpeed == 100 && loaded.language == L"auto" && loaded.name == L"10000bullets";
-        r.check(ok, L"config-defaults", L"arquivo ausente devolve os padrões", L"padrões inesperados");
+             loaded.runAhead == 0 && loaded.eeSpeed == 100 && loaded.language == L"auto" && loaded.name == L"10000bullets" &&
+             loaded.fastLoad && loaded.pcMode && loaded.xboxButtons && loaded.skillPoints == 5000 &&
+             loaded.music && loaded.musicTrack == kDefaultMusicTrack && loaded.autoUpdate &&
+             loaded.playSeconds == 0 && loaded.lastPlayed == 0;
+        ok = ok && kDefaultMusicTrack == 2 && musicTrackTitle(kDefaultMusicTrack) == L"Junk! Junk! Junk!" &&
+             musicTrackTitle(0).empty() && musicTrackTitle(19).empty();
+        r.check(ok, L"config-defaults", L"arquivo ausente devolve os padrões (Acelerado, otimizações e extras ligados, +5.000 pontos, música ligada na faixa 3 = Junk! Junk! Junk!)", L"padrões inesperados");
+    }
+    {
+        // Arquivo no formato antigo (0.1.0), sem [launch]/[mods]/[launcher].
+        const std::wstring legacy =
+            L"; BulletsRecomp - configuracoes do launcher (10.000 Bullets, PS2 PAL SLES-53481)\r\n"
+            L"[game]\r\niso=J:\\old\\bullets.iso\r\nname=10000bullets\r\n"
+            L"[video]\r\nrenderer=classic\r\nscale=2\r\nwidescreen=on\r\nfullscreen=off\r\nlook=soft\r\nsharp_2d=soft\r\n"
+            L"deinterlace=off\r\npresent_mode=auto\r\n"
+            L"[audio]\r\nvolume=60\r\nmute=on\r\nmute_background=off\r\n"
+            L"[advanced]\r\nrun_ahead=1\r\nee_speed=100\r\nlanguage=auto\r\n";
+        const std::wstring legacyPath = joinPath(tmpRoot, L"legacy.ini");
+        writeFileText(legacyPath, legacy);
+        Config loaded;
+        std::wstring err;
+        bool ok = loadConfig(legacyPath, loaded, &err);
+        ok = ok && loaded.iso == L"J:\\old\\bullets.iso" && loaded.renderer == L"classic" && loaded.scale == 2 && loaded.widescreen &&
+             loaded.look == L"soft" && loaded.sharp2d == L"soft" && loaded.deinterlace == L"off" && loaded.volume == 60 &&
+             loaded.mute && loaded.runAhead == 1;
+        ok = ok && loaded.fastLoad && loaded.pcMode && loaded.xboxButtons && loaded.skillPoints == 5000 &&
+             loaded.music && loaded.musicTrack == kDefaultMusicTrack && loaded.autoUpdate;
+        r.check(ok, L"config-legado", L"launcher.ini 0.1.0 mantém [video]/[audio] e recebe os padrões novos (música ligada, faixa 3 = Junk! Junk! Junk!)", L"leitura do formato antigo inesperada");
     }
     {
         Config c;
@@ -170,17 +279,33 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         c.look = L"bogus";
         c.sharp2d = L"bogus";
         c.deinterlace = L"bogus";
+        c.skillPoints = -1;
+        c.musicTrack = 99;
+        c.playSeconds = -10;
+        c.lastPlayed = -5;
         normalizeConfig(c);
-        bool ok = c.name == L"10000bullets" && c.renderer == L"classic" && c.scale == 4 && c.volume == 0 && c.runAhead == 2 &&
+        bool ok = c.name == L"10000bullets" && c.renderer == L"pcsx2" && c.scale == 8 && c.volume == 0 && c.runAhead == 2 &&
                   c.eeSpeed == 400 && c.language == L"auto" && c.presentMode == L"auto" && c.look == L"sharp_edges" &&
-                  c.sharp2d == L"sharp" && c.deinterlace == L"auto";
+                  c.sharp2d == L"sharp" && c.deinterlace == L"auto" && c.skillPoints == 0 && c.musicTrack == 19 &&
+                  c.playSeconds == 0 && c.lastPlayed == 0;
         Config c2;
         c2.name = L"jogo_2-teste";
-        c2.renderer = L"pcsx2";
+        c2.renderer = L"classic";
         c2.scale = 8;
+        c2.skillPoints = 1000000;
+        c2.musicTrack = -5;
+        c2.playSeconds = 999999999999LL;
+        c2.lastPlayed = 999999999999LL;
         normalizeConfig(c2);
-        ok = ok && c2.name == L"jogo_2-teste" && c2.scale == 8;
-        r.check(ok, L"config-sanitize", L"valores inválidos normalizados (clássico limita escala a 4x)", L"normalizeConfig deixou passar valor inválido");
+        ok = ok && c2.name == L"jogo_2-teste" && c2.renderer == L"classic" && c2.scale == 4 && c2.skillPoints == 999999 && c2.musicTrack == 0 &&
+             c2.playSeconds == 9999999999LL && c2.lastPlayed == 99999999999LL;
+        Config c3;
+        c3.renderer = L"pcsx2";
+        c3.scale = 8;
+        c3.skillPoints = 999999;
+        normalizeConfig(c3);
+        ok = ok && c3.scale == 8 && c3.skillPoints == 999999;
+        r.check(ok, L"config-sanitize", L"valores inválidos normalizados (clássico limita escala a 4x; pontos 0..999.999; faixa 0..19)", L"normalizeConfig deixou passar valor inválido");
     }
 
     // 3. keys.ini -------------------------------------------------------------
@@ -204,9 +329,14 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && contains(out, L"# renderer = classic (comentário preservado)");
         ok = ok && !contains(out, L"# inline antigo");
         ok = ok && contains(out, L"\r\nscale = 3\r\n") && contains(out, L"\r\nvolume = 80\r\n") &&
-             contains(out, L"\r\nrenderer = classic\r\n") && contains(out, L"\r\nwidescreen = on\r\n") &&
+             contains(out, L"\r\nrenderer = pcsx2\r\n") && contains(out, L"\r\nwidescreen = on\r\n") &&
              contains(out, L"\r\nmute_in_background = on\r\n") && contains(out, L"\r\nlook = crisp\r\n");
         ok = ok && countOccurrences(out, L"scale = ") == 1 && countOccurrences(out, L"volume = ") == 1;
+        Config classic = c;
+        classic.renderer = L"classic";
+        const std::wstring outClassic = buildKeysIni(out, classic);
+        ok = ok && contains(outClassic, L"\r\nrenderer = classic\r\n") && countOccurrences(outClassic, L"\r\nrenderer = ") == 1 &&
+             contains(outClassic, L"# renderer = classic (comentário preservado)");
 
         const std::wstring keysPath = joinPath(tmpRoot, L"saves\\keys.ini");
         std::wstring err;
@@ -229,10 +359,16 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         bool ok = paths.rootDir == L"C:\\Games\\BulletsRecomp" &&
                   paths.backendDir == L"C:\\Games\\BulletsRecomp\\backend" &&
                   paths.savesDir == L"C:\\Games\\BulletsRecomp\\saves" &&
+                  paths.logsDir == L"C:\\Games\\BulletsRecomp\\saves\\logs" &&
+                  paths.musicDir == L"C:\\Games\\BulletsRecomp\\saves\\music" &&
+                  paths.musicIndexPath == L"C:\\Games\\BulletsRecomp\\saves\\music\\index.txt" &&
                   paths.gameDir == L"C:\\Games\\BulletsRecomp\\backend\\games\\10000bullets" &&
                   paths.runnerExe == L"C:\\Games\\BulletsRecomp\\backend\\build\\native-10000bullets\\ps2run.exe" &&
                   paths.keysIniPath == L"C:\\Games\\BulletsRecomp\\saves\\keys.ini" &&
                   paths.memcardPath == L"C:\\Games\\BulletsRecomp\\saves\\memcard.ps2" &&
+                  paths.mempatchPath == L"C:\\Games\\BulletsRecomp\\saves\\mempatch_pc.txt" &&
+                  paths.texpackDir == L"C:\\Games\\BulletsRecomp\\saves\\texpack" &&
+                  paths.packSourceDir == L"C:\\Games\\BulletsRecomp\\pack\\xbox" &&
                   paths.buildScript == L"C:\\Games\\BulletsRecomp\\scripts\\build-game.ps1";
         r.check(ok, L"paths", L"estrutura de pastas resolvida a partir do .exe", L"caminho resolvido diferente do esperado: runner=" + paths.runnerExe);
     }
@@ -251,6 +387,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         full.language = L"fr";
         full.presentMode = L"fifo";
         full.eeSpeed = 200;
+        // full: fastLoad=true (padrão), pcMode=true, xboxButtons=true, skillPoints=5000 (padrões)
         LaunchPlan p1 = buildLaunchPlan(paths, full, iso, false);
         const std::wstring qGameDir = quoteArg(paths.gameDir);
         const std::wstring qSaves = quoteArg(paths.savesDir);
@@ -264,28 +401,67 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && contains(p1.args, L"--memcard " + qMemcard);
         ok = ok && contains(p1.args, L"--fullscreen") && !contains(p1.args, L"--window");
         ok = ok && contains(p1.args, L"--widescreen") && contains(p1.args, L"--run-ahead 2") && contains(p1.args, L"--language fr");
-        bool envTitle = false, envFifo = false, envEe = false;
-        for (const auto& [k, v] : p1.env) {
-            if (k == L"PS2_WINDOW_TITLE" && v == L"10.000 Bullets") envTitle = true;
-            if (k == L"PS2_PRESENT_MODE" && v == L"fifo") envFifo = true;
-            if (k == L"PS2_EE_SPEED" && v == L"200") envEe = true;
-        }
-        ok = ok && envTitle && envFifo && envEe;
+        bool f = false;
+        ok = ok && envValue(p1, L"PS2_WINDOW_TITLE", f) == L"10.000 Bullets" && f;
+        ok = ok && envValue(p1, L"PS2_CD_FAST", f) == L"1" && f;
+        ok = ok && envValue(p1, L"PS2_TITLE_CLEAN", f) == L"1" && f;
+        ok = ok && envValue(p1, L"PS2_SKILL_POINTS", f) == L"5000" && f; // não depende do mempatch
+        ok = ok && envValue(p1, L"PS2_MEMPATCH", f) == L"" && f;         // arquivo ainda não gerado
+        ok = ok && envValue(p1, L"PS2_TEX_PACK", f) == L"" && f;         // pasta ainda não sincronizada
+        ok = ok && envValue(p1, L"PS2_TEX_DUMP", f) == L"" && f;
+        ok = ok && envValue(p1, L"PS2_PRESENT_MODE", f) == L"fifo" && f;
+        ok = ok && envValue(p1, L"PS2_EE_SPEED", f) == L"200" && f;
+
+        // Caminhos reais temporários com saves\mempatch_pc.txt e saves\texpack prontos.
+        Paths tmpPaths = resolvePaths(joinPath(tmpRoot, L"BulletsRecomp.exe"), L"", launchCfg);
+        ensureDir(tmpPaths.savesDir);
+        ensureDir(tmpPaths.texpackDir);
+        writeFileText(tmpPaths.mempatchPath, L"# fake\n");
+        writeFileText(joinPath(tmpPaths.texpackDir, L"fake.png"), L"x");
 
         Config minimal = launchCfg;
         minimal.iso = full.iso;
-        LaunchPlan p2 = buildLaunchPlan(paths, minimal, iso, false);
+        minimal.fastLoad = false;
+        minimal.pcMode = false;
+        minimal.xboxButtons = false;
+        minimal.skillPoints = 0;
+        LaunchPlan p2 = buildLaunchPlan(tmpPaths, minimal, iso, false);
         bool ok2 = p2.ok && contains(p2.args, L"--window") && !contains(p2.args, L"--fullscreen") && !contains(p2.args, L"--widescreen") &&
                    !contains(p2.args, L"--run-ahead") && !contains(p2.args, L"--language");
-        bool envOff = true;
+        ok2 = ok2 && envValue(p2, L"PS2_CD_FAST", f) == L"" && f;
+        ok2 = ok2 && envValue(p2, L"PS2_TITLE_CLEAN", f) == L"" && f;
+        ok2 = ok2 && envValue(p2, L"PS2_MEMPATCH", f) == L"" && f;
+        ok2 = ok2 && envValue(p2, L"PS2_TEX_PACK", f) == L"" && f;
+        ok2 = ok2 && envValue(p2, L"PS2_SKILL_POINTS", f) == L"" && f;
         for (const auto& [k, v] : p2.env) {
-            if (k == L"PS2_PRESENT_MODE" || k == L"PS2_EE_SPEED") envOff = false;
+            if (k == L"PS2_PRESENT_MODE" || k == L"PS2_EE_SPEED") ok2 = false;
         }
+
+        // Otimizações ligadas com arquivos presentes: env aponta para saves\mempatch_pc.txt e saves\texpack;
+        // pontos de habilidade funcionam mesmo sem o mempatch.
+        Config enabled = minimal;
+        enabled.fastLoad = true;
+        enabled.pcMode = true;
+        enabled.xboxButtons = true;
+        enabled.skillPoints = 7000;
+        fs::remove(fs::path(tmpPaths.mempatchPath), ec);
+        LaunchPlan pSkill = buildLaunchPlan(tmpPaths, enabled, iso, false);
+        bool okSkill = pSkill.ok && envValue(pSkill, L"PS2_CD_FAST", f) == L"1" && f &&
+                       envValue(pSkill, L"PS2_TITLE_CLEAN", f) == L"1" && f &&
+                       envValue(pSkill, L"PS2_MEMPATCH", f) == L"" && f &&
+                       envValue(pSkill, L"PS2_TEX_PACK", f) == tmpPaths.texpackDir && f &&
+                       envValue(pSkill, L"PS2_SKILL_POINTS", f) == L"7000" && f;
+        writeFileText(tmpPaths.mempatchPath, L"# fake\n");
+        LaunchPlan pMempatch = buildLaunchPlan(tmpPaths, enabled, iso, false);
+        bool okMem = pMempatch.ok && envValue(pMempatch, L"PS2_MEMPATCH", f) == tmpPaths.mempatchPath && f;
+
         // Com checkFiles=true e runner inexistente, o plano precisa falhar com mensagem útil.
         LaunchPlan p3 = buildLaunchPlan(paths, minimal, iso, true);
         bool ok3 = !p3.ok && contains(p3.error, L"Runner");
-        r.check(ok && ok2 && envOff && ok3, L"launch-plan",
-                L"argumentos, variáveis de ambiente e erro de runner ausente ok", L"plano de execução inesperado");
+        r.check(ok && ok2 && okSkill && okMem && ok3, L"launch-plan",
+                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade) e erro de runner ausente ok",
+                L"plano de execução inesperado (p1=" + std::to_wstring(ok) + L" p2=" + std::to_wstring(ok2) + L" skill=" +
+                    std::to_wstring(okSkill) + L" mempatch=" + std::to_wstring(okMem) + L" check=" + std::to_wstring(ok3) + L")");
     }
     {
         std::wstring cmd = buildGameCommand(paths, L"J:\\JOGOS PS2\\10.000 BULLETS.iso", L"C:\\Games\\BulletsRecomp\\saves\\logs\\build-1.log");
@@ -344,21 +520,225 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         }
     }
 
-    // 7. Estado real do projeto (informativo) --------------------------------
+    // 7. Mempatch do modo PC (a partir do ELF compilado) ----------------------
+    Paths real = resolvePaths(joinPath(exeDir, L"BulletsRecomp.exe"), configPath, onDisk);
     {
-        Paths real = resolvePaths(joinPath(exeDir, L"BulletsRecomp.exe"), configPath, onDisk);
-        bool scriptOk = fileExists(real.buildScript);
-        bool backendOk = fileExists(joinPath(real.backendDir, L"scripts\\port.sh"));
-        r.check(scriptOk && backendOk, L"projeto", L"scripts e backend encontrados em " + real.rootDir,
-                L"faltando: " + std::wstring(scriptOk ? L"" : L"scripts\\build-game.ps1 ") + (backendOk ? L"" : L"backend\\scripts\\port.sh"));
+        const std::wstring elf = realIso.valid ? elfPathFor(real, realIso) : L"";
+        if (elf.empty() || !fileExists(elf)) {
+            r.skip(L"mempatch-pc", L"ELF do jogo ainda não compilado (necessário para gerar o mempatch)");
+        } else {
+            const std::wstring outPath = joinPath(tmpRoot, L"mempatch_pc.txt");
+            std::wstring err;
+            const bool gen = generatePcMempatch(elf, outPath, &err);
+            std::wstring text;
+            if (gen) readFileText(outPath, text, nullptr);
+            const std::wstring norm = normalizeTextForCompare(text);
+            size_t patches = 0, bad = 0;
+            bool paddingOk = true;
+            {
+                size_t pos = 0;
+                while (pos <= norm.size()) {
+                    size_t nl = norm.find(L'\n', pos);
+                    std::wstring line = trim(norm.substr(pos, nl == std::wstring::npos ? std::wstring::npos : nl - pos));
+                    if (nl == std::wstring::npos) pos = norm.size() + 1; else pos = nl + 1;
+                    if (line.empty() || line[0] == L'#') continue;
+                    ++patches;
+                    std::vector<std::wstring> tok;
+                    size_t p = 0;
+                    while (p <= line.size()) {
+                        size_t sp = line.find(L' ', p);
+                        tok.push_back(line.substr(p, sp == std::wstring::npos ? std::wstring::npos : sp - p));
+                        if (sp == std::wstring::npos) break;
+                        p = sp + 1;
+                    }
+                    if (tok.size() < 3 || tok[0].size() != 8 || !isHex(tok[0])) { ++bad; continue; }
+                    const unsigned long va = wcstoul(tok[0].c_str(), nullptr, 16);
+                    if (va < 0x00100000ul || va >= 0x02000000ul) { ++bad; continue; }
+                    for (size_t i = 1; i < tok.size(); ++i)
+                        if (tok[i].size() != 2 || !isHex(tok[i])) { ++bad; break; }
+                    if (tok.back() != L"00") paddingOk = false;
+                }
+            }
+            bool refOk = true;
+            bool haveRef = false;
+            const std::wstring refPath = joinPath(exeDir, L"test-artifacts\\mempatch_clean.txt");
+            if (fileExists(refPath)) {
+                std::wstring ref;
+                if (readFileText(refPath, ref, nullptr)) {
+                    haveRef = true;
+                    refOk = normalizeTextForCompare(ref) == norm;
+                }
+            }
+            bool negOk = true;
+            {
+                const std::wstring junk = joinPath(tmpRoot, L"nao-elf.bin");
+                writeFileText(junk, L"isto nao e um ELF");
+                std::wstring e2;
+                negOk = !generatePcMempatch(junk, joinPath(tmpRoot, L"nao-gerar.txt"), &e2) && !e2.empty();
+            }
+            const bool ok = gen && patches == 80 && bad == 0 && paddingOk &&
+                            startsWith(norm, L"# BulletsRecomp: mensagens de memory card") &&
+                            contains(norm, L"\n0078DA20 23 09 FF 49 4E 00 2D 25 2D 2F 32 39 00 23 21 32 24") &&
+                            refOk && negOk;
+            r.check(ok, L"mempatch-pc",
+                    L"80 blocos de mensagem gerados a partir do ELF" + std::wstring(haveRef ? L" (idênticos à referência validada em jogo)" : L""),
+                    (gen ? L"patches=" + std::to_wstring(patches) + L" inválidos=" + std::to_wstring(bad) +
+                               L" padding=" + std::to_wstring(paddingOk) + L" referencia=" + (haveRef ? std::wstring(refOk ? L"ok" : L"diferente") : L"ausente") +
+                               L" negativo=" + std::to_wstring(negOk)
+                         : L"generatePcMempatch falhou: " + err));
+        }
+    }
+
+    // 8. Pack de botões Xbox --------------------------------------------------
+    {
+        if (!dirExists(real.packSourceDir)) {
+            r.skip(L"pack-xbox", L"pasta pack\\xbox ausente em " + real.packSourceDir);
+        } else {
+            Paths tp = real;
+            tp.texpackDir = joinPath(tmpRoot, L"texpack");
+            std::wstring err;
+            const bool okSync = syncXboxPack(tp, &err);
+            std::vector<std::wstring> srcs;
+            for (const auto& entry : fs::directory_iterator(fs::path(real.packSourceDir), ec)) {
+                if (!entry.is_regular_file()) continue;
+                const std::wstring n = toLower(entry.path().filename().wstring());
+                if (n.size() >= 4 && n.substr(n.size() - 4) == L".png") srcs.push_back(entry.path().filename().wstring());
+            }
+            size_t copied = 0, same = 0, pngOk = 0;
+            for (const auto& n : srcs) {
+                const std::wstring s = joinPath(real.packSourceDir, n), d = joinPath(tp.texpackDir, n);
+                if (!fileExists(d)) continue;
+                ++copied;
+                const std::string a = readBytes(s), b = readBytes(d);
+                if (!a.empty() && a == b) ++same;
+                if (b.size() > 8 && b[0] == '\x89' && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') ++pngOk;
+            }
+            const bool ok = okSync && srcs.size() >= 2 && copied == srcs.size() && same == srcs.size() && pngOk == srcs.size();
+            r.check(ok, L"pack-xbox",
+                    std::to_wstring(srcs.size()) + L" PNGs próprios sincronizados de pack\\xbox para saves\\texpack (idênticos, assinatura PNG ok)",
+                    okSync ? (L"origem=" + std::to_wstring(srcs.size()) + L" copiados=" + std::to_wstring(copied) + L" iguais=" + std::to_wstring(same) + L" png=" + std::to_wstring(pngOk))
+                           : (L"syncXboxPack falhou: " + err));
+        }
+    }
+
+    // 9. Música do launcher (streams VDS da ISO do usuário) -------------------
+    if (!realIso.valid) {
+        r.skip(L"musica-vds", L"ISO real indisponível para indexar/decodificar a música");
+    } else {
+        Paths mp = real;
+        mp.musicDir = joinPath(tmpRoot, L"music");
+        mp.musicIndexPath = joinPath(mp.musicDir, L"index.txt");
+        std::vector<MusicStream> streams;
+        std::wstring err;
+        const bool okIdx = loadMusicIndex(mp, candidate, streams, &err);
+        std::vector<MusicStream> cached;
+        std::wstring err2;
+        const bool okCached = okIdx && loadMusicIndex(mp, candidate, cached, &err2);
+        bool sameCache = okCached && cached.size() == streams.size();
+        if (sameCache) {
+            for (size_t i = 0; i < streams.size(); ++i)
+                if (cached[i].offset != streams[i].offset || cached[i].size != streams[i].size) { sameCache = false; break; }
+        }
+        const bool idxFile = fileExists(mp.musicIndexPath) && countOccurrences([&] { std::wstring t; readFileText(mp.musicIndexPath, t, nullptr); return t; }(), L"count=") == 1;
+        bool wavOk = false;
+        std::wstring wavDetail;
+        if (okIdx && !streams.empty()) {
+            const size_t t = streams.size() > (size_t)kDefaultMusicTrack ? (size_t)kDefaultMusicTrack : 0;
+            wchar_t name[40];
+            swprintf(name, 40, L"track_%02zu.wav", t);
+            const std::wstring wav = joinPath(mp.musicDir, name);
+            std::wstring werr;
+            const bool ext = extractMusicTrack(candidate, streams[t], wav, &werr);
+            const std::string hdr = readBytes(wav, 44);
+            const bool riff = hdr.size() >= 44 && std::memcmp(hdr.data(), "RIFF", 4) == 0 && std::memcmp(hdr.data() + 8, "WAVE", 4) == 0 &&
+                              std::memcmp(hdr.data() + 12, "fmt ", 4) == 0 && std::memcmp(hdr.data() + 36, "data", 4) == 0;
+            const std::uint32_t rate = rd32at(hdr, 24);
+            const std::uint16_t ch = rd16at(hdr, 22);
+            const std::uint16_t bits = rd16at(hdr, 34);
+            const std::uint32_t dataBytes = rd32at(hdr, 40);
+            std::error_code ec2;
+            const std::uintmax_t fsz = fs::exists(fs::path(wav), ec2) ? fs::file_size(fs::path(wav), ec2) : 0;
+            // O decodificador ADPCM correto gera áudio limpo: quase nenhuma amostra no limite e RMS audível.
+            bool cleanDecode = false;
+            std::wstring cleanDetail;
+            if (ext && fsz > 44) {
+                std::ifstream wf(fs::path(wav), std::ios::binary);
+                wf.seekg(44);
+                std::vector<std::int16_t> pcm((size_t)((fsz - 44) / 2));
+                wf.read(reinterpret_cast<char*>(pcm.data()), (std::streamsize)(pcm.size() * 2));
+                const size_t n = (size_t)wf.gcount() / 2;
+                size_t clipped = 0;
+                double sq = 0.0;
+                for (size_t i = 0; i < n; ++i) {
+                    const int v = pcm[i];
+                    if (v >= 32767 || v <= -32767) ++clipped;
+                    sq += (double)v * (double)v;
+                }
+                const double clipPct = n ? (100.0 * (double)clipped / (double)n) : 100.0;
+                const double rms = n ? std::sqrt(sq / (double)n) / 32768.0 : 0.0;
+                cleanDecode = n > 1000000 && clipPct < 0.05 && rms > 0.03 && rms < 0.5;
+                wchar_t cbuf[96];
+                swprintf(cbuf, 96, L" amostras=%zu cortadas=%.3f%% rms=%.3f", n, clipPct, rms);
+                cleanDetail = cbuf;
+            }
+            wavOk = ext && riff && rate == streams[t].rate && ch == streams[t].channels && bits == 16 && dataBytes > 1000000 &&
+                    fsz == (std::uintmax_t)dataBytes + 44 && cleanDecode;
+            wavDetail = std::wstring(L" faixa=") + std::to_wstring(t + 1) + L" taxa=" + std::to_wstring(rate) + L" canais=" + std::to_wstring(ch) +
+                        L" quadros=" + std::to_wstring(dataBytes / (ch ? ch * 2 : 2)) + L" wav=" + formatBytes((std::uint64_t)fsz) + cleanDetail;
+            if (!ext && !werr.empty()) wavDetail += L" erro=" + werr;
+        }
+        const bool ok = okIdx && streams.size() >= 20 && idxFile && sameCache && wavOk;
+        r.check(ok, L"musica-vds",
+                std::to_wstring(streams.size()) + L" streams VDS indexados em saves\\music\\index.txt, cache reutilizado e faixa padrão \"" +
+                    musicTrackTitle(kDefaultMusicTrack) + L"\" (índice " + std::to_wstring(kDefaultMusicTrack) + L") decodificada:" + wavDetail,
+                okIdx ? (L"streams=" + std::to_wstring(streams.size()) + L" index=" + std::to_wstring(idxFile) + L" cache=" + std::to_wstring(sameCache) +
+                         L" wav=" + std::to_wstring(wavOk) + wavDetail)
+                      : (L"loadMusicIndex falhou: " + err));
+    }
+
+    // 10. Versões e atualização pelo GitHub -----------------------------------
+    {
+        bool ok = compareVersions(L"v0.2.0", L"0.1.0") > 0 && compareVersions(L"v0.1.0", L"0.2.0") < 0 &&
+                  compareVersions(L"0.2.0", L"v0.2.0") == 0 && compareVersions(L"v0.2.0-beta", L"0.2.0") == 0 &&
+                  compareVersions(L"0.10.0", L"0.9.9") > 0 && compareVersions(L"v0.2.1", L"0.2.0") > 0 &&
+                  compareVersions(L"v0.2.0", L"0.2.1") < 0;
+        r.check(ok, L"compare-versions", L"comparação numérica de tags (v0.2.0 > v0.1.0, 0.10.0 > 0.9.9)", L"compareVersions devolveu valor inesperado");
+    }
+    {
+        UpdateInfo info = checkGithubUpdate(kGithubRepo);
+        if (info.ok) {
+            std::wstring detail = L"última release: " + info.latestTag + L" (atual " + info.currentVersion +
+                                  (info.updateAvailable ? L", atualização disponível" : L", sem atualização") + L")";
+            if (!info.releaseUrl.empty()) detail += L" — " + info.releaseUrl;
+            r.pass(L"github-update", detail);
+        } else {
+            r.skip(L"github-update", L"consulta informativa indisponível agora: " + info.error);
+        }
+    }
+
+    // 11. Estado real do projeto (informativo) --------------------------------
+    {
+        const bool scriptOk = fileExists(real.buildScript);
+        const bool patchesOk = fileExists(joinPath(real.rootDir, L"scripts\\apply-patches.ps1")) &&
+                               fileExists(joinPath(real.rootDir, L"patches\\0001-runtime-system.patch"));
+        std::error_code bec;
+        const bool backendPresent = fs::exists(fs::path(real.backendDir), bec) && fs::is_directory(fs::path(real.backendDir), bec);
+        const bool backendOk = !backendPresent || fileExists(joinPath(real.backendDir, L"scripts\\port.sh"));
+        const std::wstring projDetail = backendOk
+            ? (backendPresent ? (L"scripts, patches e backend encontrados em " + real.rootDir)
+                              : (L"scripts e patches encontrados em " + real.rootDir + L" (backend será baixado pelo Preparar port)"))
+            : (L"backend presente mas incompleto em " + real.rootDir);
+        r.check(scriptOk && patchesOk && backendOk, L"projeto", projDetail,
+                L"faltando: " + std::wstring(scriptOk ? L"" : L"scripts\\build-game.ps1 ") +
+                    (patchesOk ? L"" : L"scripts\\apply-patches.ps1/patches\\*.patch ") + (backendOk ? L"" : L"backend\\scripts\\port.sh "));
         bool runner = fileExists(real.runnerExe);
         std::wstring elf = realIso.valid ? elfPathFor(real, realIso) : L"";
         bool elfOk = !elf.empty() && fileExists(elf);
         if (runner && elfOk) r.pass(L"runner-presente", real.runnerExe + L" e " + elf);
-        else r.skip(L"runner-presente", L"runner/ELF ainda não compilados (use Preparar / Compilar)");
+        else r.skip(L"runner-presente", L"runner/ELF ainda não compilados (use Preparar port)");
     }
 
-    // 8. ProcessRunner --------------------------------------------------------
+    // 12. ProcessRunner -------------------------------------------------------
     {
         ProcessRunner pr;
         std::mutex mtx;

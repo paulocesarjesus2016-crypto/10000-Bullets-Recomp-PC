@@ -1,0 +1,124 @@
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index c79a457..d1cad1c 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -52,6 +52,7 @@
+ #include <filesystem>
+ #include <iterator>
+ #include <mutex>
++#include <sstream>
+ #include <stdexcept>
+ #ifndef __EMSCRIPTEN__
+ #include <condition_variable>
+@@ -353,6 +354,36 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+ std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
+ std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
+ 
++// PS2_SKILL_POINTS=<n>: mod de pontos de habilidade. O jogo guarda os pontos de cada um dos cinco
++// personagens em 0x7DA3F8 (passo 0x50, limite 999999 em 0x2E81E8). Assim que o jogo carrega os
++// pontos (o primeiro valor diferente de zero), soma <n> a cada personagem, uma vez por execucao.
++void apply_skill_points() {
++    static const long bonus = [] {
++        const std::string v = os::env("PS2_SKILL_POINTS");
++        if (v.empty() || v == "0") return 0L;
++        char *end = nullptr;
++        const long n = std::strtol(v.c_str(), &end, 10);
++        return end && end != v.c_str() && !*end && n > 0 && n <= 999999 ? n : 0L;
++    }();
++    if (bonus <= 0) return;
++    static bool granted = false;
++    if (granted) return;
++    constexpr std::uint32_t base = 0x7DA3F8u, stride = 0x50u, cap = 999999u;
++    if (ld32(0x700E64u) == 0) return;   // ainda fora do jogo (selecao de idioma, abertura, titulo)
++    bool loaded = false;
++    for (std::uint32_t i = 0; i < 5; ++i)
++        if (ld32(base + i * stride) != 0) { loaded = true; break; }
++    if (!loaded) return;   // ainda sem os pontos do save (tela de titulo, boot)
++    for (std::uint32_t i = 0; i < 5; ++i) {
++        const std::uint32_t addr = base + i * stride;
++        const std::uint64_t sum = std::uint64_t{ld32(addr)} + static_cast<std::uint64_t>(bonus);
++        st32(addr, static_cast<std::uint32_t>(sum > cap ? cap : sum));
++    }
++    granted = true;
++    std::fprintf(stderr, "[skill] frame %llu: +%ld pontos de habilidade para os 5 personagens (PS2_SKILL_POINTS)\n",
++                 static_cast<unsigned long long>(g_frames), bonus);
++}
++
+ void apply_patches(bool boot) {
+     const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
+     if (wide >= 0 && (wide != 0) != g_options.widescreen) {
+@@ -374,6 +405,7 @@ void apply_patches(bool boot) {
+             const Patch &p = g_options.wide_patches[i];
+             write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
+         }
++    if (!boot) apply_skill_points();
+ }
+ 
+ // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
+@@ -988,6 +1020,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
+     }
+ }
+ 
++// PS2_MEMPATCH=<file>: bytes written into the boot program's image right after it is loaded. One patch per line:
++//   <address in hex> <byte> <byte> ... [# comment]
++// The address is an EE address (0x00123456, 0x80123456) or a physical one; the bytes are two hex digits each. It lets the PC
++// launcher replace text the game shows (the memory card messages' brand names) and set starting values without touching the disc.
++void apply_mempatch() {
++    const std::string path = os::env("PS2_MEMPATCH");
++    if (path.empty() || path == "0") return;
++    std::ifstream file(os::path(path));
++    if (!file) {
++        std::fprintf(stderr, "[mempatch] cannot open %s\n", path.c_str());
++        return;
++    }
++    std::string line;
++    int lines = 0, total = 0;
++    while (std::getline(file, line)) {
++        if (const std::size_t hash = line.find('#'); hash != std::string::npos) line.resize(hash);
++        std::istringstream in(line);
++        std::string address;
++        if (!(in >> address)) continue;
++        char *end = nullptr;
++        const unsigned long long raw = std::strtoull(address.c_str(), &end, 16);
++        if (!end || *end || raw > 0xFFFFFFFFull) {
++            std::fprintf(stderr, "[mempatch] bad address: %s\n", address.c_str());
++            continue;
++        }
++        const std::uint32_t base = physical(static_cast<std::uint32_t>(raw)) & (kRamSize - 1);
++        std::vector<std::uint8_t> bytes;
++        std::string token;
++        bool ok = true;
++        while (in >> token) {
++            if (token.size() != 2 || !std::isxdigit(static_cast<unsigned char>(token[0])) || !std::isxdigit(static_cast<unsigned char>(token[1]))) {
++                ok = false;
++                break;
++            }
++            bytes.push_back(static_cast<std::uint8_t>(std::strtoul(token.c_str(), nullptr, 16)));
++        }
++        if (!ok || bytes.empty() || std::uint64_t{base} + bytes.size() > kRamSize) {
++            std::fprintf(stderr, "[mempatch] bad line: %s\n", line.c_str());
++            continue;
++        }
++        std::memcpy(g_ram + base, bytes.data(), bytes.size());
++        watch_span(base, static_cast<std::uint32_t>(bytes.size()), "mempatch");
++        ++lines;
++        total += static_cast<int>(bytes.size());
++    }
++    std::fprintf(stderr, "[mempatch] %d lines, %d bytes applied from %s\n", lines, total, path.c_str());
++}
++
+ }
+ 
+ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+@@ -1045,7 +1125,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+             }
+         }
+     }
+-    if (boot_program) note_program_words();
++    if (boot_program) {
++        apply_mempatch();
++        note_program_words();
++    }
+     return true;
+ }
+ 

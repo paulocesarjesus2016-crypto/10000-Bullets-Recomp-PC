@@ -2,69 +2,106 @@
 
 Port nativo para Windows do jogo **10.000 Bullets** (PlayStation 2, disco PAL **SLES-53481**) com **launcher próprio em C++/Win32** e build em C++20.
 
-O projeto **não inclui nem redistribui o jogo**: o runner nativo (`ps2run.exe`) é gerado na sua máquina a partir da sua ISO, usando o backend de recompilação estática [ps2nr — exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) (GPL-3.0, commit fixado `8e7b63b14a41a3b0996bb54e551362510e2cef4e`).
+O projeto **não inclui nem redistribui o jogo**: o runner nativo (`ps2run.exe`) é gerado na sua máquina a partir da sua ISO, usando o backend de recompilação estática [ps2nr — exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) (GPL-3.0, commit fixado `8e7b63b14a41a3b0996bb54e551362510e2cef4e`) com patches próprios em `patches/` (aplicados automaticamente pelo setup/build).
 
-> **Status: beta 0.1.0** — o jogo compila, abre pelo launcher e roda em janela a 50 fps (PAL) até o menu de opções, o início de *New Game*, a cutscene de abertura do Capítulo 1 e a tela de mapa ("Italy" / Clube Orchidea). O gameplay de ação em si (tiros, inimigos, missões) e a gravação no memory card **ainda não foram verificados**. Veja [Estado verificado](#estado-verificado-beta-010) e [Limitações conhecidas](#limitações-conhecidas).
+> **Status: beta 0.2.0** — launcher novo (tema "PC Recompilation", arte do herói, cartões de opções, progresso e GitHub), música **"Junk! Junk! Junk!"** extraída da ISO do usuário e tocando por padrão, **carregamento rápido**, **modo PC** (mensagens de save/memory card com nome PC e título limpo), **mod de pontos de habilidade** configurável, **pack de botões Xbox**, verificação de atualizações pelo GitHub e tempo de jogo/última jogada. O jogo abre pelo launcher, roda e fecha limpo; o gameplay de ação e a gravação no memory card continuam **não verificados**. Veja [Estado verificado](#estado-verificado-beta-020) e [Limitações conhecidas](#limitações-conhecidas).
 
 ---
 
 ## Índice
 
-- [Estado verificado (beta 0.1.0)](#estado-verificado-beta-010)
+- [Novidades da 0.2.0](#novidades-da-020)
+- [Estado verificado (beta 0.2.0)](#estado-verificado-beta-020)
 - [Como funciona](#como-funciona)
 - [Estrutura do projeto](#estrutura-do-projeto)
 - [Requisitos](#requisitos)
 - [Instalação e build](#instalação-e-build)
 - [Usando o launcher](#usando-o-launcher)
 - [Configurações](#configurações)
+- [Otimizações, modo PC e mods](#otimizações-modo-pc-e-mods)
+- [Música do launcher](#música-do-launcher)
+- [Atualizações pelo GitHub](#atualizações-pelo-github)
 - [Atalhos e controles no jogo](#atalhos-e-controles-no-jogo)
 - [Arquivos gerados](#arquivos-gerados)
-- [Solução de problemas e limitações conhecidas](#limitações-conhecidas)
+- [Limitações conhecidas](#limitações-conhecidas)
+- [Solução de problemas](#solução-de-problemas)
 - [Autoteste (selftest)](#autoteste-selftest)
 - [Aviso legal e licenças](#aviso-legal-e-licenças)
 - [Créditos](#créditos)
 
 ---
 
-## Estado verificado (beta 0.1.0)
+## Novidades da 0.2.0
+
+- **Launcher novo** (`BulletsRecomp.exe` 0.2.0, janela 1240×860 redimensionável/maximizável): tema escuro em aço e vermelho, barra de título própria, cabeçalho com logo em duas linhas, selo "PC RECOMPILATION", **última jogada**, estado da versão, **PREPARAR PORT** e **JOGAR**.
+- **Painel do herói** com a arte do jogo inteira **centralizada** no quadro, sobre margens escuras lisas (sem espelho da arte, sem título e sem selo sobrepostos), e o bloco de controles na base em degradê: status do port, validação e caminho da ISO, botões **Escolher ISO…** / **Detectar**.
+- **Cartões de opções**: *Otimizações & Fluidez* (ligáveis na hora), *Extras & Progresso* (mod de pontos de habilidade e música do launcher) e *GitHub Updates & Comunidade* (versão, novidades, atualização automática, link do repositório). Rodapé com atividade ao vivo e badges reais (port, ISO, tempo de jogo, tamanho de `saves`, GitHub).
+- **Música no launcher**: 20 faixas estão gravadas como streams `VDS` (ADPCM PS2) dentro da ISO; o launcher indexa e decodifica a faixa escolhida para `saves\music\track_XX.wav` **na sua máquina** e toca em loop. A decodificação usa os coeficientes ADPCM do SPU2 (filtros 0–4, com o filtro 4 em 122/64 e −60/64), sem o ruído que a versão anterior gerava; o cache de WAVs é versionado (`saves\music\decoder.txt`) e os arquivos antigos são refeitos. A faixa padrão é a **3 ("Junk! Junk! Junk!")** — pode trocar com ‹ › ou desligar no cartão de opções. Nenhum áudio do jogo vai para o repositório.
+- **Otimizações e extras ao jogar** (via variáveis de ambiente só do processo do jogo):
+  - *Carregamento rápido* (`PS2_CD_FAST=1`): leituras de CD/DVD respondem na hora, sem as esperas de tempo do console.
+  - *Modo PC*: troca a marca "PlayStation" por "PC" nas **mensagens de memory card/salvamento** gravadas no executável do jogo (mempatch gerado a partir da sua ISO, 80 blocos) e deixa o título da janela só "10.000 Bullets" (`PS2_TITLE_CLEAN=1`).
+  - *Botões Xbox*: pack de texturas próprio (`pack\xbox`, 2 PNGs desenhados para este projeto) carregado sobre os prompts de botão (`PS2_TEX_PACK`).
+  - *Pontos de habilidade* (`PS2_SKILL_POINTS`): credita uma vez por execução, para cada um dos 5 personagens, o valor escolhido (1.000 a 999.999, limitado a 999.999) assim que o save é carregado e o jogo começa.
+- **Renderizador padrão agora é o PCSX2 GS ("Acelerado (Direct3D 12)")**; o renderizador clássico continua disponível no combo.
+- **Tempo de jogo e última jogada**: o launcher soma os segundos de jogo e grava a data da última sessão em `launcher.ini`; os dois aparecem no cabeçalho e no badge do rodapé.
+- **Atualizações pelo GitHub**: ao abrir (se ligado) e pelo botão **BUSCAR ATUALIZAÇÕES**, o launcher consulta a API pública de releases; se houver versão mais nova, o botão vira **BAIXAR vX** e abre a página do release.
+- **Autoteste ampliado**: 23 verificações (antes 16), incluindo mempatch PC, pack Xbox, streams VDS/música (com checagem de decodificação limpa: amostras no limite e RMS) e comparação de versões.
+
+---
+
+## Estado verificado (beta 0.2.0)
 
 Tudo abaixo foi executado e conferido nesta máquina (Windows 11, Ryzen 7 5700G, 32 GB RAM, RTX 3060, Direct3D 12) em 27/12/2026.
 
 | Item | Resultado |
 |---|---|
-| Setup do backend + toolchain portátil | `scripts\setup-backend.ps1` ok (toolchain ~975 MB; backend raso de ~24 MB) |
-| Build do jogo (`scripts\build-game.ps1` / `port.sh 10000bullets ... --native-only --frames 3600 --rounds 8`) | exit 0; 373 unidades C++ geradas; 32 programas VU1; `ps2run.exe` com ~92,9 MB |
-| Build a partir de pasta limpa (sem `backend/`, como num clone novo) | `scripts\build.ps1 -Iso ...` exit 0 em ~8 min nesta máquina (clone raso do backend + download do toolchain + compilação); gerou `ps2run.exe` (92.882.944 bytes) e `BulletsRecomp.exe`; autoteste 16/16 e jogo aberto e fechado pelo launcher dessa pasta |
-| Launcher (`scripts\build-launcher.ps1`) | `BulletsRecomp.exe` (C++20/Win32, estático, ~3,3 MB) compilado com MinGW-w64 g++ 16.2 |
-| Autoteste (`BulletsRecomp.exe --selftest`) | **16 de 16 PASS**, exit 0 (inclui validação da ISO real `J:\JOGOS PS2\10.000 BULLETS.iso`) |
-| Clicar em **Jogar** no launcher | `ps2run.exe` inicia, janela "10.000 Bullets" abre, jogo fecha limpo ao fechar a janela; `saves\logs`, `saves\keys.ini` e `saves\states` são gerados |
-| Jogo em janela | 50 fps (PAL) estáveis; OSD com CPU ~28–52%, GPU ~7–21%, RAM ~420 MB, áudio ~75–103 ms |
-| Progressão observada no jogo (teclas enviadas à janela: `Espaço`/`Enter` = Cross, `Esc` = Start) | tela de modo de vídeo (PAL 50/60 Hz) → verificação do memory card → logos (Procyon Studio, Blue Moon Studio, Taito) → título "10.000 BULLETS / PRESS START BUTTON" → menu (NEW GAME / LOAD GAME DATA / OPTION) → tela de OPTION navegável → New Game → textos de abertura e "Chapter 1" → cutscene com diálogos (Judas, Crow, Reiko, Master) → tela de mapa "Italy" com Clube Orchidea (MOVE / SKILL EDIT / SAVE / LOAD) |
-| Fechar a janela do jogo | encerramento limpo (log: `[ee] stopped ... window closed`), sem processos órfãos |
+| Patches do backend (`patches\0001..0005`) | `scripts\apply-patches.ps1` aplica os 5 patches em clone limpo do commit `8e7b63b` e é idempotente (rodar de novo não altera nada); `setup-backend.ps1` e `build-game.ps1` chamam o script sozinhos |
+| Runner com os patches | `ps2run.exe` compilado; no log: `[env] PS2_ variables set: PS2_CD_FAST=1 PS2_SKILL_POINTS=5000 PS2_TEX_PACK=texpack PS2_TITLE_CLEAN=1 ...`, `[mempatch] 80 lines, 11005 bytes applied`, `[gs] texture pack: 2 replacements in texpack`, janela com título "10.000 Bullets" |
+| Mempatch PC | `generatePcMempatch` gera 80 blocos idênticos à referência validada em jogo (comparação feita durante o desenvolvimento; no release o autoteste valida os 80 blocos, endereços, padding e o caso negativo) |
+| Mod de pontos de habilidade | Com `PS2_SKILL_POINTS=7000` num teste de log: `[skill] frame 6974: +7000 pontos ...` e a memória do jogo passou a ler `0x00002EE0` (12.000 = 5.000 do save + 7.000) no primeiro personagem |
+| Launcher (`scripts\build-launcher.ps1`) | `BulletsRecomp.exe` (C++20/Win32, estático, 5.085.695 bytes) compilado com MinGW-w64 g++ 16.2 |
+| Autoteste (`BulletsRecomp.exe --selftest`) | **23 de 23 PASS**, exit 0 (inclui ISO real, mempatch PC, pack Xbox, 20 streams VDS com a faixa 3 "Junk! Junk! Junk!" decodificada — 48 kHz, estéreo, 4.388.608 quadros, WAV de 16,7 MB, `cortadas=0.010%` e `rms=0.092` —, atualização GitHub e `ProcessRunner`) |
+| Interface do launcher | Telas conferidas por captura: tela principal com o painel do herói novo (arte centralizada, margens escuras sem espelho/título/selo, status/ISO/botões na base), popups de renderizador e de pontos de habilidade, alternância de otimizações (ex.: Widescreen 16:9), combo de pontos (5.000 → 10.000), troca de faixa (3 → 4 → 3), música liga/desliga, maximizar/restaurar, clique em **Detectar** nas novas coordenadas, hover dos botões e link do GitHub |
+| Música padrão (decodificação limpa) | Log do launcher: `[música] Faixa 3 tocando (track_02.wav) — Junk! Junk! Junk!.`; `saves\music\track_02.wav` (16,7 MB) extraído de `MODULES\FILE.BIN` da ISO do usuário. Com os coeficientes corretos: 0,010% das amostras no limite (antes ~0,95% e 56,5% da energia em 4–8 kHz), 99,6% da energia abaixo de 4 kHz, RMS 0,092 e correlação L/R +0,564; as 20 faixas ficaram com >98% da energia abaixo de 4 kHz. O cache antigo foi apagado e refeito sozinho ao abrir o launcher (`decoder.txt`). A faixa 3 foi confirmada como "Junk! Junk! Junk!" comparando o onset do stream limpo com a prévia oficial: correlação 23,3 contra 7,0 da segunda colocada |
+| Clicar em **JOGAR** no launcher (E2E, com `saves\` vazio) | O launcher gera sozinho `saves\mempatch_pc.txt` (a partir do ELF) e sincroniza `pack\xbox` → `saves\texpack`; `ps2run.exe` inicia, launcher minimiza, janela "10.000 Bullets" (976×760) abre com o renderizador PCSX2 + otimizações + +5.000 pontos + botões Xbox. Log do runtime: `[env] PS2_ variables set: PS2_CD_FAST=1 PS2_MEMPATCH=mempatch_pc.txt PS2_SKILL_POINTS=5000 PS2_TEX_PACK=texpack PS2_TITLE_CLEAN=1 ...`, `[gs] texture pack: 2 replacements in texpack` e `[mempatch] 80 lines, 11005 bytes applied from E:\BulletsRecomp\saves\mempatch_pc.txt`; aos 14 s aparece o logo da Metro. Fechar a janela do jogo encerra com código 0, o launcher restaura, a música volta (`[música] Faixa 3 tocando (track_02.wav) — Junk! Junk! Junk!.` registrada de novo depois de `Jogo encerrado`), `play_seconds` sobe (45.240 → 45.249 s) e `last_played` é gravado no `launcher.ini` usado |
+| Verificação de atualização | Com a release pública ainda em `v0.1.0-beta`, o launcher 0.2.0 mostrou "VERSÃO ATUALIZADA" no cabeçalho e gravou `Atualizações: a versão mais recente no GitHub é v0.1.0-beta.` |
 
 ### O que ainda NÃO foi verificado
 
-- Gameplay de ação propriamente dito (andar atirando, inimigos, missões, HUD de jogo).
-- Memory card: nos testes o cartão foi apenas lido (0 páginas escritas); formatar/gravar/recarregar save não foi testado, e `saves\memcard.ps2` só é gravado quando o jogo altera o cartão.
-- Combinações de configurações diferentes do padrão (renderizador PCSX2, widescreen, fullscreen, run-ahead, velocidade do EE, idiomas forçados).
-- Áudio: o dispositivo abre e o som toca sem falhas aparentes no log (0 underruns), mas a qualidade/conteúdo não foi avaliado.
-- Sessões longas, estabilidade em outras GPUs/Windows e uso de controles (o log reconhece os pads conectados; os testes enviaram teclado).
-- O build limpo foi testado nesta mesma máquina, que já tinha Git para Windows e MinGW-w64 instalados. O `BulletsRecomp.exe` do release já vai compilado; o MinGW só é exigido para recompilar o launcher.
+- Gameplay de ação propriamente dito (andar atirando, inimigos, missões, HUD de jogo) e o avanço além do início da história (a exploração completa da 0.1.0 foi feita no renderizador clássico).
+- Prosseguir pelo jogo com o **renderizador PCSX2** (padrão novo): o E2E da 0.2.0 conferiu a abertura e os logos de boot.
+- Memory card: formatar/gravar/recarregar save não foi testado; as mensagens com nome "PC" (mempatch) e os prompts com botões Xbox foram conferidos nos logs de aplicação, não visualmente nas telas do jogo.
+- Ver o saldo de pontos de habilidade na tela de habilidade do jogo (o crédito foi conferido na memória do jogo em teste de log).
+- Combinações diferentes do padrão (widescreen, tela cheia, run-ahead, velocidade do EE, idiomas forçados, renderizador clássico na 0.2.0).
+- O caminho "atualização disponível" (botão **BAIXAR vX** abrindo a página do release) só será exercitado quando existir uma release mais nova que a instalada.
+- Nomes das outras 19 faixas da ISO (só a faixa 3 foi identificada como "Junk! Junk! Junk!").
+- Qualidade/estabilidade de sessões longas, outras GPUs/Windows e controles (os testes enviaram teclado).
 
 ---
 
 ## Como funciona
 
 1. O **launcher** valida a ISO escolhida (ISO 9660, `CD001` no setor 16, `SYSTEM.CNF`, `BOOT2`, serial **SLES-53481**, `VMODE = PAL`, volume e tamanho).
-2. **Preparar / Compilar** chama `scripts\build-game.ps1`, que roda o pipeline `scripts/port.sh` do backend:
-   - extrai o executável PS2 (`SLES_534.81`) do disco;
-   - traduz o código MIPS de 373 unidades para C++ (`backend\generated\10000bullets`);
-   - faz uma exploração headless (`--frames 3600 --rounds 8`) para achar pontos de entrada e programas VU;
-   - compila o runner nativo `backend\build\native-10000bullets\ps2run.exe` (runtime C++20 + renderer GS).
-3. **Jogar** executa o `ps2run.exe` com a sua ISO, `--game-dir`, `--quick-dir saves`, `--memcard saves\memcard.ps2`, `--window`/`--fullscreen` e as opções escolhidas.
+2. **Preparar port** chama `scripts\build-game.ps1`, que:
+   - aplica/revalida os patches do projeto no backend (`scripts\apply-patches.ps1`);
+   - roda o pipeline `scripts/port.sh` do backend: extrai o executável PS2 (`SLES_534.81`), traduz o código MIPS de 373 unidades para C++ (`backend\generated\10000bullets`), faz a exploração headless (`--frames 3600 --rounds 8`) e compila o runner `backend\build\native-10000bullets\ps2run.exe`;
+   - na primeira vez baixa o backend (clone raso de ~24 MB) e o toolchain portátil (~975 MB).
+3. **Jogar** prepara o `saves\keys.ini` (bloco gerenciado), gera o mempatch PC a partir do ELF, sincroniza o pack Xbox e executa o `ps2run.exe` com a sua ISO, `--game-dir`, `--quick-dir saves`, `--memcard saves\memcard.ps2`, `--window`/`--fullscreen` e as opções escolhidas (via argumentos e variáveis de ambiente só do processo filho). Enquanto o jogo roda, o launcher fica minimizado e a música para; ao fechar o jogo, ele volta, grava o tempo jogado e religa a música.
 4. Em modo janela, o runtime usa **tradução ao vivo** (`ee-live`, `vu1-live`, `iop-live` em `backend\games\10000bullets\`): código que o build não conhece é traduzido em segundo plano com o `clang++` do toolchain portátil. É isso que permite passar do ponto onde a exploração headless para (veja [Limitações conhecidas](#limitações-conhecidas)).
 
 O build inteiro é feito com o toolchain portátil que o próprio backend baixa (llvm-mingw/clang 23.1.1, CMake 4.4.4, Ninja 1.13.2, Python 3.13.16, MinGit e BusyBox) — não é preciso instalar Visual Studio, CMake, Python etc.
+
+### Patches do backend (`patches/`)
+
+| Patch | O que faz | Variável/uso |
+|---|---|---|
+| `0001-runtime-system.patch` | `PS2_MEMPATCH` (aplica bytes no programa carregado, um patch por linha) e `PS2_SKILL_POINTS` (+N pontos aos 5 personagens, uma vez por execução, ao entrar no jogo com os pontos do save carregados) | Modo PC e mod de pontos |
+| `0002-cd-fast.patch` | Leituras de CD/DVD respondem na hora, sem as esperas de 400 µs + 250 µs por setor | `PS2_CD_FAST=1` |
+| `0003-title-clean.patch` | Título da janela apenas com o nome do jogo, sem linha de velocidade/avisos | `PS2_TITLE_CLEAN=1` |
+| `0004-tex-dump.patch` | `PS2_TEX_DUMP` também no renderizador PCSX2 (dump de texturas no formato de pack) | diagnóstico/desenvolvimento |
+| `0005-tex-pack.patch` | `PS2_TEX_PACK`: substituição de texturas no PCSX2 GS (PNG próprio sem libpng) | Botões Xbox |
+
+O backend é clonado no commit fixado e os patches são aplicados por cima; o repositório não redistribui o backend nem o código recompilado.
 
 ---
 
@@ -75,26 +112,37 @@ BulletsRecomp/
 ├── BulletsRecomp.exe          launcher nativo (gerado pelo build; não vai para o Git)
 ├── launcher.ini               configurações do launcher (gerado; caminho da ISO desta máquina)
 ├── launcher/
-│   ├── core.hpp / core.cpp    INI, validação de ISO, keys.ini, plano de execução, ProcessRunner
-│   ├── main.cpp               interface Win32 (abas Início, Configurações, Logs, Sobre)
+│   ├── core.hpp / core.cpp    INI, ISO, keys.ini, mempatch PC, pack Xbox, música VDS, GitHub, plano de execução, ProcessRunner
+│   ├── main.cpp               interface Win32/GDI+ (tema PC Recompilation, herói, cartões, popups, música)
 │   ├── selftest.cpp           autoteste (--selftest)
-│   ├── resources.rc           ícone, manifesto e VERSIONINFO
-│   ├── app.manifest           Common Controls 6 + DPI
-│   └── app.ico                ícone (gerado por scripts\make-icon.ps1)
+│   ├── resources.rc           ícone, manifesto, VERSIONINFO e a arte do herói (RCDATA)
+│   ├── app.manifest           DPI / Windows 10-11
+│   ├── app.ico                ícone (gerado por scripts\make-icon.ps1)
+│   └── art/
+│       ├── hero_source.jpg    arte fornecida pelo autor (293×633)
+│       └── hero.png           painel composto 1080×1268 (gerado por scripts\make-hero.ps1)
+├── pack/xbox/                 2 PNGs próprios dos botões Xbox (origem do pack)
+├── patches/                   5 patches do backend ps2nr (GPL-3.0)
 ├── scripts/
-│   ├── setup-backend.ps1      baixa o backend (commit fixado) + toolchain portátil + compila ferramentas
+│   ├── setup-backend.ps1      baixa o backend (commit fixado) + toolchain portátil + aplica patches + compila ferramentas
+│   ├── apply-patches.ps1      aplica os patches em patches\ de forma idempotente
 │   ├── build-game.ps1         gera e compila o runner nativo a partir da ISO
 │   ├── run-port.sh            wrapper bash que joga toda a saída do port.sh num log
 │   ├── build-launcher.ps1     compila o BulletsRecomp.exe com MinGW-w64
+│   ├── make-hero.ps1          compõe launcher\art\hero.png a partir de hero_source.jpg
+│   ├── make-xbox-pack.ps1     gera os PNGs de pack\xbox
 │   ├── make-icon.ps1          gera launcher\app.ico
 │   ├── build.ps1              build completo (backend + jogo + launcher)
 │   └── run.ps1                abre o launcher (compila antes se o .exe não existir)
-├── backend/                   clone raso de exoteric33/ps2-native-recomp + toolchain + build (fora do Git)
+├── backend/                   clone raso de exoteric33/ps2-native-recomp + patches + toolchain + build (fora do Git)
 │   ├── games/10000bullets/    ELF extraído, VU, logs de exploração e caches *-live
 │   ├── generated/10000bullets/ C++ gerado a partir do ELF (~93 MB, fora do Git)
 │   └── build/native-10000bullets/ps2run.exe  runner nativo (fora do Git)
 ├── saves/                     dados de execução (fora do Git)
 │   ├── keys.ini               opções de imagem/som + teclas (o launcher grava; o F1 no jogo também)
+│   ├── mempatch_pc.txt        mempatch do modo PC gerado a partir do ELF
+│   ├── texpack/               pack de botões Xbox sincronizado de pack\xbox
+│   ├── music/                 index.txt, decoder.txt (versão do decodificador) + track_XX.wav decodificados da sua ISO
 │   ├── logs/                  launcher-*.log, build-*.log, ps2run_*.log
 │   ├── states/                gravação de inputs e estados rápidos
 │   └── memcard.ps2            memory card virtual (criado quando o jogo grava nele)
@@ -111,9 +159,9 @@ Tudo o que é derivado do jogo (`backend/`, `BulletsRecomp.exe`, `saves/`, logs,
 - **Windows 10/11 x64** (Direct3D 12; o backend também aceita Vulkan/OpenGL via `PS2_GPU_BACKEND`).
 - **ISO PAL de 10.000 Bullets** (serial `SLES-53481`) que você possua. A ISO usada nos testes: 1.452.408.832 bytes, volume `PS2`, `SYSTEM.CNF` com `BOOT2 = cdrom0:\SLES_534.81;1`, `VER = 1.01`, `VMODE = PAL`.
 - **Git para Windows** no PATH (usado na primeira vez para baixar o backend; o `bash` do toolchain portátil vem depois junto com o backend).
-- **MinGW-w64 (g++ 13+ e windres)** apenas se for recompilar o launcher. O release traz o `BulletsRecomp.exe` pronto; o `scripts\build-launcher.ps1` procura o g++ em `C:\mingw64\mingw64\bin`, `C:\msys64\mingw64\bin`, `C:\mingw64\bin`, `C:\msys64\ucrt64\bin` ou no PATH.
+- **MinGW-w64 (g++ 13+ e windres)** apenas se for recompilar o launcher. O release traz o `BulletsRecomp.exe` pronto; o `scripts\build-launcher.ps1` procura o g++ em `C:\mingw64\mingw64\bin`, `C:\msys64\mingw64\bin`, `C:\mingw64\bin`, `C:\msys64\ucrt64\bin` ou no PATH. O launcher usa GDI+ e WinHTTP (bibliotecas padrão do Windows).
 - **Espaço em disco**: ~1 GB do toolchain portátil + ~0,9 GB de backend/build (cerca de 2 GB no total).
-- Internet na primeira preparação (download do backend e do toolchain portátil).
+- Internet na primeira preparação (download do backend e do toolchain portátil) e para a verificação de atualizações.
 
 ---
 
@@ -121,16 +169,16 @@ Tudo o que é derivado do jogo (`backend/`, `BulletsRecomp.exe`, `saves/`, logs,
 
 ### Opção A — pelo launcher (recomendado)
 
-1. Baixe o release (ou clone o repositório) e mantenha a pasta do projeto com `BulletsRecomp.exe`, `scripts\` e `launcher\`.
+1. Baixe o release (ou clone o repositório) e mantenha a pasta do projeto com `BulletsRecomp.exe`, `scripts\`, `pack\`, `patches\` e `launcher\`.
 2. Abra o **`BulletsRecomp.exe`**.
-3. Na aba **Início**, clique em **Procurar...** e escolha sua ISO PAL (`SLES-53481`), ou em **Detectar ISO**: ele procura em discos locais (C:–N:) nas pastas `JOGOS PS2`, `PS2`, `ISOs`, `Games`, `Jogos` e na raiz por um `.iso` de mais de 400 MB com "bullet", "10.000" ou "10000" no nome e que passe na validação.
-4. Clique em **Preparar / Compilar**. Na primeira vez o launcher chama `scripts\build-game.ps1`, que baixa o backend e o toolchain (~1 GB) e depois gera e compila o runner. O progresso aparece no log ao vivo da aba Início e em `saves\logs\build-*.log`.
-5. Quando aparecer **"Port compilado: ...\ps2run.exe"**, clique em **Jogar**.
+3. No painel do herói, clique em **Escolher ISO…** e selecione sua ISO PAL (`SLES-53481`), ou em **Detectar**: ele procura em discos locais (C:–N:) nas pastas `JOGOS PS2`, `PS2`, `ISOs`, `Games`, `Jogos` e na raiz por um `.iso` de mais de 400 MB com "bullet", "10.000" ou "10000" no nome e que passe na validação.
+4. Clique em **PREPARAR PORT**. Na primeira vez o launcher chama `scripts\build-game.ps1`, que baixa o backend e o toolchain (~1 GB), aplica os patches e compila o runner. O progresso aparece em **ATIVIDADE** e em `saves\logs\build-*.log`.
+5. Quando o status do port no painel do herói mostrar **PORT PRONTO**, clique em **JOGAR**.
 
 ### Opção B — pela linha de comando
 
 ```powershell
-# build completo (backend + jogo + launcher); na primeira vez baixa backend e toolchain
+# build completo (backend + patches + jogo + launcher); na primeira vez baixa backend e toolchain
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Iso "D:\ISOs\10.000 BULLETS.iso"
 
 # abrir o launcher depois
@@ -141,6 +189,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-game.ps1 -Iso 
 
 # só o launcher
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-launcher.ps1
+
+# regenerar a arte do herói e o pack Xbox (opcional)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-hero.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-xbox-pack.ps1
 ```
 
 Parâmetros úteis:
@@ -149,65 +201,105 @@ Parâmetros úteis:
 |---|---|
 | `scripts\build.ps1` | `-Iso <iso>`, `-Name <nome>` (padrão `10000bullets`), `-Setup` (força reconfigurar backend), `-RebuildGame`, `-RebuildLauncher`, `-SkipGame`, `-SkipLauncher`, `-NoExplore`, `-Widescreen`, `-Frames <N>` (padrão 3600), `-Rounds <N>` (padrão 8) |
 | `scripts\build-game.ps1` | `-Iso <iso>` (obrigatório), `-Name`, `-Frames`, `-Rounds`, `-NoExplore`, `-Widescreen`, `-LogFile <arquivo>` |
-| `scripts\setup-backend.ps1` | sem parâmetros; baixa o commit fixado do backend e o toolchain, e compila as ferramentas |
+| `scripts\setup-backend.ps1` | `-Repo`, `-Commit`; baixa o commit fixado do backend e o toolchain, aplica os patches e compila as ferramentas |
+| `scripts\apply-patches.ps1` | `-Backend <pasta>` (padrão `backend`), `-Check` (só confere, não altera) |
 | `scripts\build-launcher.ps1` | `-Compiler <g++.exe>`, `-Windres <windres.exe>`, `-Output <arquivo>` |
+| `scripts\make-hero.ps1` | `-Source <jpg>`, `-Out <png>` |
 | `scripts\run.ps1` | `-Wait` (espera o launcher fechar) |
 
-Sem `-Iso`, o `build.ps1` usa o caminho salvo em `launcher.ini` (aba Configurações → Salvar, ou a ISO escolhida na aba Início). O `build-game.ps1` também roda o `setup-backend.ps1` sozinho se o backend/toolchain ainda não existirem. Nesta máquina, o build completo a partir de uma pasta limpa levou cerca de 8 minutos, já incluindo o download do toolchain (~975 MB).
+Sem `-Iso`, o `build.ps1` usa o caminho salvo em `launcher.ini`. O `build-game.ps1` também roda o `setup-backend.ps1` sozinho se o backend/toolchain ainda não existirem, e sempre reaplica os patches (idempotente) num backend já existente. Nesta máquina, o build completo a partir de uma pasta limpa levou cerca de 8 minutos, já incluindo o download do toolchain (~975 MB).
 
-O backend fica em `backend/` e é ignorado pelo Git. Para atualizar futuramente, troque o commit em `scripts\setup-backend.ps1` (`-Commit`) e rode com `-Setup`.
+O backend fica em `backend/` e é ignorado pelo Git. Para atualizar futuramente, troque o commit em `scripts\setup-backend.ps1` (`-Commit`) e rode com `-Setup`; se algum patch deixar de aplicar, o `apply-patches.ps1` avisa e interrompe o setup.
 
 ---
 
 ## Usando o launcher
 
-O `BulletsRecomp.exe` é um executável Win32 nativo (Unicode, sem dependências de runtime) com quatro abas:
+O `BulletsRecomp.exe` é um executável Win32 nativo (Unicode, GDI+, sem dependências de runtime) com uma janela só (1240×860 lógicos, redimensionável; **F11** ou o botão da barra de título maximiza/restaura; arraste pela barra de título própria).
 
-- **Início** — caminho da ISO + **Procurar...** / **Detectar ISO**; linha de status da ISO (válida, serial, região, versão, tamanho, volume); indicação do runner compilado; botões **Jogar**, **Preparar / Compilar** e **Cancelar compilação**; barra de progresso; status; e o painel **Atividade** com a saída ao vivo da compilação e do jogo.
-- **Configurações** — opções de vídeo, áudio e avançadas (tabela abaixo) e os botões **Salvar configurações**, **Abrir keys.ini** e **Restaurar padrões**.
-- **Logs** — saída da sessão atual, além de **Abrir pasta de logs**, **Abrir log do jogo** e **Limpar**.
-- **Sobre** — resumo do funcionamento, atalhos, arquivos, créditos e licenças.
+- **Barra de título** — "10,000 BULLETS - PC RECOMPILATION", versão e botões minimizar / maximizar / fechar.
+- **Cabeçalho** — logo "10.000 / BULLETS" em duas linhas, selo vermelho "PC RECOMPILATION v0.2.0", **ÚLTIMA JOGADA** (HOJE / ONTEM / há N dias / data ou "NUNCA"), estado da versão (verificando / atualização disponível / versão atualizada / sem conexão com o GitHub) e os botões **PREPARAR PORT** (compila a partir da ISO; vira **CANCELAR** durante o build) e **JOGAR** (vira **ENCERRAR JOGO** durante o jogo).
+- **Painel do herói** — a arte do jogo inteira centralizada no quadro, com margens escuras lisas (sem espelho da arte nem título/selo sobrepostos) e o bloco de controles na base em degradê: status do port (**PORT PRONTO**, **PORT NÃO COMPILADO**, **AGUARDANDO ISO**, **ISO INVÁLIDA**), validação e caminho da ISO, e os botões **Escolher ISO…** e **Detectar**.
+- **Cartão OTIMIZAÇÕES & FLUIDEZ** — chaves *Carregamento rápido*, *Modo PC* e *Botões Xbox*; combos de renderizador, escala interna, qualidade da imagem, nitidez dos gráficos 2D, apresentação (V-Sync) e desentrelaçamento; chaves *Widescreen 16:9*, *Tela cheia* e *Música do launcher*. Tudo é gravado na hora em `launcher.ini` e aplicado no próximo **JOGAR** (o `saves\keys.ini` é regravado ao jogar).
+- **Cartão EXTRAS & PROGRESSO** — combo **Pontos de habilidade (mod)** e seletor de música do launcher (‹ › e o nome da faixa, ex.: "Faixa 3 de 20 — Junk! Junk! Junk!").
+- **Cartão GITHUB UPDATES & COMUNIDADE** — versão, texto de estado, botão **BUSCAR ATUALIZAÇÕES** (ou **BAIXAR vX**), chave *Atualizações automáticas*, link **Abrir no GitHub ↗** e a lista de novidades desta versão.
+- **ATIVIDADE** — últimas linhas do log da sessão (build, jogo, música, atualização) e o botão **Abrir logs**.
+- **Rodapé** — badges **PC RECOMPILATION**, **PORT NATIVO PC**, estado da ISO (`ISO OK · SLES-53481`, `ISO PENDENTE` ou `ISO INVÁLIDA`), **TEMPO DE JOGO** (soma das sessões), **SAVES** (tamanho de `saves\`, sem o cache `gs-cache`) e **GITHUB ↗**.
 
 Comportamento importante:
 
-- As opções de **Configurações** são gravadas em `launcher.ini` e aplicadas como um bloco gerenciado dentro de `saves\keys.ini` (marcador `# --- opcoes aplicadas pelo BulletsRecomp launcher ---`). O resto do `keys.ini` (teclas, comentários, ajustes feitos pelo F1 no jogo) é preservado; abrir o jogo e sair não apaga o que você mudou nas Configurações.
-- **Jogar** usa o runner já compilado; se ele não existir, use **Preparar / Compilar**.
-- Durante compilação ou jogo, **Cancelar compilação** / fechar a janela encerra o processo filho (e seus descendentes) por um Job Object do Windows. O processo `ps2run.exe` também pode ser fechado pelo "X" da janela do jogo, encerrando de forma limpa.
-- O launcher grava logs em `saves\logs\launcher-AAAAMMDD-HHMMSS.log` e `saves\logs\build-AAAAMMDD-HHMMSS.log`.
+- As opções de imagem/som são aplicadas como um bloco gerenciado dentro de `saves\keys.ini` (marcador `# --- opcoes aplicadas pelo BulletsRecomp launcher ---`). O resto do `keys.ini` (teclas, comentários, ajustes feitos pelo F1 no jogo) é preservado.
+- **JOGAR** usa o runner já compilado; se ele não existir, o launcher pergunta se quer preparar o port agora.
+- Durante build ou jogo, **CANCELAR** / fechar a janela encerra o processo filho (e seus descendentes) por um Job Object do Windows. A janela do jogo também pode ser fechada pelo "X", encerrando de forma limpa.
+- O launcher grava logs em `saves\logs\launcher-AAAAMMDD-HHMMSS.log` (sessão, validação de ISO, música, build, atualização e saída do jogo) e `saves\logs\build-AAAAMMDD-HHMMSS.log`.
 
 ---
 
 ## Configurações
 
-### Tabela da aba Configurações
+### `launcher.ini` (ao lado do `BulletsRecomp.exe`)
 
-| Grupo | Opção | Valores (padrão em negrito) | Onde é aplicado |
+| Seção / chave | Padrão | Valores | Onde é aplicado |
 |---|---|---|---|
-| Vídeo | Renderizador | **Clássico (renderer próprio)**, PCSX2 GS (mais preciso) | `keys.ini` → `renderer` |
-| Vídeo | Escala interna | **1x** … 4x (Clássico) / 1x … 8x (PCSX2) | `keys.ini` → `scale` |
-| Vídeo | Aparência da imagem | Crisp, Crisp + bordas suaves, Soft, Soft + bordas suaves, Sharp, **Sharp + bordas suaves** | `keys.ini` → `look` |
-| Vídeo | Nitidez dos gráficos 2D | Soft, **Sharp**, Sharpest | `keys.ini` → `sharp_2d` |
-| Vídeo | Desentrelaçamento | **Automático**, Desligado, Blend | `keys.ini` → `deinterlace` |
-| Vídeo | Apresentação / VSync | **Automático**, FIFO (VSync), Mailbox, Immediate (menor latência) | variável `PS2_PRESENT_MODE` |
-| Vídeo | Tela cheia (fullscreen) | **desmarcado** | argumento `--fullscreen` / `--window` |
-| Vídeo | Widescreen 16:9 | **desmarcado** | `keys.ini` → `widescreen` + argumento `--widescreen` |
-| Áudio | Volume | **100%** (0–100) | `keys.ini` → `volume` |
-| Áudio | Silenciar o som | **desmarcado** | `keys.ini` → `mute` |
-| Áudio | Silenciar em segundo plano | **desmarcado** | `keys.ini` → `mute_in_background` |
-| Avançado | Run-ahead | **Desligado**, 1 quadro, 2 quadros | argumento `--run-ahead N` |
-| Avançado | Velocidade do Emotion Engine | **100%**, 125%, 150%, 175%, 200%, 250%, 300%, 350%, 400% (+ valor personalizado) | variável `PS2_EE_SPEED` |
-| Avançado | Idioma dos textos | **Automático (menu do jogo)**, English, Français, Deutsch, Italiano, Español | argumento `--language xx` |
+| `[game] iso` | — | caminho da ISO PAL | validação e `--disc` |
+| `[game] name` | `10000bullets` | nome da pasta do jogo no backend | `backend\games\<name>`, `native-<name>` |
+| `[video] renderer` | **`pcsx2`** | `pcsx2` (Acelerado, Direct3D 12) ou `classic` (Clássico) | `keys.ini` → `renderer` |
+| `[video] scale` | **1** | 1..4 (clássico) / 1..8 (PCSX2) | `keys.ini` → `scale` |
+| `[video] look` | **`sharp_edges`** | `sharp_edges`, `sharp`, `crisp`, `crisp_edges`, `soft`, `soft_edges` | `keys.ini` → `look` |
+| `[video] sharp_2d` | **`sharp`** | `soft`, `sharp`, `sharpest` | `keys.ini` → `sharp_2d` |
+| `[video] deinterlace` | **`auto`** | `auto`, `off`, `blend` | `keys.ini` → `deinterlace` |
+| `[video] widescreen` | **off** | `on`/`off` | `keys.ini` → `widescreen` + `--widescreen` |
+| `[video] fullscreen` | **off** | `on`/`off` | `--fullscreen` / `--window` |
+| `[video] present_mode` | **`auto`** | `auto`, `fifo`, `mailbox`, `immediate` | `PS2_PRESENT_MODE` |
+| `[audio] volume` | **100** | 0–100 | `keys.ini` → `volume` |
+| `[audio] mute` / `mute_background` | **off** | `on`/`off` | `keys.ini` → `mute` / `mute_in_background` |
+| `[advanced] run_ahead` | **0** | 0–2 quadros | `--run-ahead N` |
+| `[advanced] ee_speed` | **100** | 100–400 (%) | `PS2_EE_SPEED` |
+| `[advanced] language` | **`auto`** | `auto`, `en`, `fr`, `de`, `it`, `es` | `--language xx` |
+| `[launch] fast_load` | **on** | `on`/`off` | `PS2_CD_FAST=1` |
+| `[launch] pc_mode` | **on** | `on`/`off` | `PS2_MEMPATCH` + `PS2_TITLE_CLEAN=1` |
+| `[launch] xbox_buttons` | **on** | `on`/`off` | `PS2_TEX_PACK=saves\texpack` |
+| `[mods] skill_points` | **5000** | 0 (desligado) ou 1..999999 | `PS2_SKILL_POINTS` |
+| `[launcher] music` | **on** | `on`/`off` | música do launcher |
+| `[launcher] music_track` | **2** | 0..19 (índice; 2 = faixa 3, "Junk! Junk! Junk!") | faixa tocada (`track_XX.wav`) |
+| `[launcher] auto_update` | **on** | `on`/`off` | consulta ao GitHub ao abrir |
+| `[launcher] play_seconds` | **0** | segundos acumulados | badge TEMPO DE JOGO |
+| `[launcher] last_played` | **0** | segundos desde 1970 (0 = nunca) | ÚLTIMA JOGADA |
 
 Observações:
 
-- A API do runtime aceita os códigos de idioma `ja, en, fr, es, de, it, nl` (ou números 1–7); o launcher expõe os seis idiomas do disco PAL. Português não faz parte dos idiomas do jogo, por isso não aparece.
-- `PS2_SCALE`, `PS2_GS` e `PS2_SHARP_2D` definidas no ambiente vencem o `keys.ini` (comportamento do backend, útil para depuração).
-- As opções de run-ahead, velocidade do EE, apresentação e idioma são passadas só na execução, sem gravar no `keys.ini`.
+- Um `launcher.ini` antigo (formato 0.1.0, com `renderer=classic`) é lido normalmente e recebe os padrões novos para as chaves ausentes (`fast_load`, `pc_mode`, `xbox_buttons`, `skill_points`, `music`, `music_track`, `auto_update`, `play_seconds`, `last_played`). Valores inválidos são normalizados (ex.: `classic` limita a escala a 4x; pontos e faixa dentro dos limites).
+- A API do runtime aceita os códigos de idioma `ja, en, fr, es, de, it, nl` (ou números 1–7); o launcher expõe os seis idiomas do disco PAL. Português não faz parte dos idiomas do jogo.
+- `PS2_SCALE`, `PS2_GS` e `PS2_SHARP_2D` definidas no ambiente vencem o `keys.ini` (comportamento do backend, útil para depuração). O launcher limpa variáveis `PS2_*` que ele mesmo gerencia antes de iniciar o jogo, para não vazar opções desligadas.
+- `saves\keys.ini` guarda as opções de imagem/som e todos os atalhos/controles; pode ser editado à mão ou pelo F1 dentro do jogo. O bloco do launcher fica no topo; as linhas abaixo continuam suas.
 
-### Arquivos de configuração
+---
 
-- `launcher.ini` — caminho da ISO, nome do jogo e as opções da janela (formato `[game]`, `[video]`, `[audio]`, `[advanced]`). Fica ao lado do `BulletsRecomp.exe`.
-- `saves\keys.ini` — opções de imagem/som e todos os atalhos/controles. Pode ser editado à mão ou pelo F1 dentro do jogo. O bloco do launcher fica no topo; as linhas abaixo (atalhos, dispositivos, etc.) continuam suas.
+## Otimizações, modo PC e mods
+
+- **Carregamento rápido** (`PS2_CD_FAST=1`): o `cdvd.cpp`/`cdvdfsv.cpp` respondem às leituras de CD/DVD imediatamente, sem as esperas de tempo de acesso do console (400 µs + 250 µs por setor). Não altera dados do disco; só remove a espera.
+- **Modo PC**:
+  - *Mempatch*: o launcher lê o ELF extraído (`backend\games\10000bullets\disc\SLES_534.81`), localiza a região das mensagens de memory card/salvamento e gera `saves\mempatch_pc.txt` substituindo a marca "PlayStation" por "PC" (80 blocos; endereços virtuais calculados pelos cabeçalhos do ELF). O runtime aplica os bytes na memória logo após carregar o programa — **o arquivo do jogo e a ISO não são modificados**. Isso troca apenas os textos gravados no executável (mensagens de memory card/save); logos e textos desenhados como imagem não são alterados.
+  - *Título limpo* (`PS2_TITLE_CLEAN=1`): a janela do jogo fica só com "10.000 Bullets".
+- **Botões Xbox**: `pack\xbox` tem 2 PNGs próprios (desenhados por `scripts\make-xbox-pack.ps1`, sem assets do jogo); ao jogar, eles são copiados para `saves\texpack` e o renderizador PCSX2 os usa como substituição de texturas (`[gs] texture pack: 2 replacements in texpack`).
+- **Pontos de habilidade** (`PS2_SKILL_POINTS`): no cartão *Extras & Progresso* escolha 0 (desligado), +1.000, +5.000, +10.000, +50.000, +99.999 ou +999.999 (máx.). O patch credita o valor **uma vez por execução** em cada um dos 5 personagens, assim que o jogo está em andamento e os pontos do save foram carregados, respeitando o teto de 999.999 por personagem. Se o jogo for reaberto, o bônus é aplicado de novo sobre o valor carregado.
+
+---
+
+## Música do launcher
+
+- A trilha de 10.000 Bullets está dentro da ISO como **20 streams `VDS`** (ADPCM PS2) no arquivo `MODULES\FILE.BIN`. O launcher localiza esses streams **na sua ISO** (índice em `saves\music\index.txt`), decodifica a faixa escolhida para `saves\music\track_XX.wav` (48 kHz, estéreo, 16 bits) e toca em loop com `PlaySound`. A decodificação ADPCM usa os coeficientes do SPU2 (filtros 0–4: 60/64, 115/64, 98/64 e 122/64; −52/64, −55/64 e −60/64), com o filtro 4 correto (122/64 e −60/64) — sem o ruído/estouro que os coeficientes errados anteriores causavam.
+- **Faixa padrão: índice 2 → faixa 3 → `track_02.wav` = "Junk! Junk! Junk!"** (91,4 s, 16,7 MB). A identificação foi feita comparando os envelopes dos streams da ISO com as prévias oficiais do álbum; **nenhum áudio é baixado da internet** e nenhum arquivo de música vai para o repositório. As outras 19 faixas tocam, mas não foram identificadas por nome.
+- Na primeira vez com uma ISO nova, a decodificação leva alguns segundos; depois o WAV em cache é reutilizado. O cache é versionado por `saves\music\decoder.txt` (versão 2): se o marcador estiver ausente ou diferente, o launcher apaga os `track_*.wav` antigos e decodifica de novo com o decodificador atual. A música para enquanto o jogo roda e volta ao encerrar. Sem ISO válida, o launcher mostra "Aguardando ISO para tocar" e registra no log.
+- O seletor ‹ › do cartão *Extras & Progresso* troca de faixa (com a música ligada) e o valor fica gravado em `launcher.ini` (`music_track`). A chave *Música do launcher* liga/desliga.
+
+---
+
+## Atualizações pelo GitHub
+
+- O launcher consulta a API pública de releases do repositório `paulocesarjesus2016-crypto/10000-Bullets-Recomp-PC` via WinHTTP (sem dependências externas) quando *Atualizações automáticas* está ligado, e também pelo botão **BUSCAR ATUALIZAÇÕES**.
+- A comparação de versões é numérica (`v0.2.0` > `v0.1.0`; `0.2.0-beta` é tratada como `0.2.0`). Se a release mais nova for maior que a versão instalada, o cabeçalho mostra "ATUALIZAÇÃO DISPONÍVEL: vX", o botão do cartão vira **BAIXAR vX** e abre a página do release no navegador; o download/instalação continua manual (baixe o zip e substitua os arquivos, mantendo `backend\` e `saves\`).
+- Sem internet ou com erro na API, o estado fica "SEM CONEXÃO COM O GITHUB" (e o autoteste marca a consulta como `SKIP`, não como falha).
 
 ---
 
@@ -253,10 +345,13 @@ Nos testes, os menus do jogo responderam normalmente a `Espaço`/`Enter` (Cross)
 | `backend\games\10000bullets\disc\SLES_534.81` | ELF extraído da ISO |
 | `backend\generated\10000bullets\` | Código C++ recompilado (~373 unidades) — gerado a partir do seu disco |
 | `backend\build\native-10000bullets\ps2run.exe` | Runner nativo |
-| `backend\games\10000bullets\vu1\`, `vu1-live\`, `iop-live\` | Programas VU e caches da tradução ao vivo |
+| `backend\games\10000bullets\vu1\`, `vu1-live\`, `iop-live\`, `ee-live\` | Programas VU e caches da tradução ao vivo |
 | `backend\games\10000bullets\explore.log`, `shots\` | Log e quadros da exploração headless do build |
 | `saves\keys.ini` | Opções de imagem/som + teclas |
-| `saves\logs\launcher-*.log` | Log do launcher (sessão, validação de ISO, compilação, execução) |
+| `saves\mempatch_pc.txt` | Mempatch do modo PC (80 blocos, gerado do ELF) |
+| `saves\texpack\` | Pack de botões Xbox (2 PNGs) |
+| `saves\music\index.txt`, `decoder.txt`, `track_XX.wav` | Índice dos streams VDS, versão do decodificador e faixas decodificadas da sua ISO |
+| `saves\logs\launcher-*.log` | Log do launcher (sessão, ISO, música, atualização, build, jogo) |
 | `saves\logs\build-*.log` | Log da compilação do jogo pedida pelo launcher |
 | `saves\logs\ps2run_*.log` | Log do runtime/jogo (útil para relatar problemas) |
 | `saves\states\run_*` | Gravação de inputs (`.inputs`) e estados rápidos (`.ps2`) |
@@ -267,12 +362,14 @@ Nos testes, os menus do jogo responderam normalmente a `Espaço`/`Enter` (Cross)
 
 ## Limitações conhecidas
 
-- **Beta**: o jogo foi verificado até a tela de mapa da história; o gameplay de ação e os saves no memory card ainda não. Trate como versão de testes.
-- **Exploração headless para em `0x000FD050`**: o build estático (`port.sh --frames`) explora o jogo sem janela e termina com `missing code at 0x000FD050` (rodada 2 e 3, sem novos pontos de entrada). Em janela, o runtime registra `0x000FD050 lies outside the program... no library queued` e segue por conta própria; depois aparece `0x000FD05C` e o jogo continua normalmente. Não é um erro fatal, mas explica por que o log de exploração do build cita um endereço ausente.
+- **Beta**: o jogo foi verificado com o renderizador clássico até a tela de mapa da história (0.1.0) e com o renderizador PCSX2 até os logos de boot (0.2.0); o gameplay de ação e os saves no memory card ainda não. Trate como versão de testes.
+- **Exploração headless para em `0x000FD050`**: o build estático (`port.sh --frames`) explora o jogo sem janela e termina com `missing code at 0x000FD050` (rodada 2 e 3, sem novos pontos de entrada). Em janela, o runtime registra `0x000FD050 lies outside the program... no library queued` e segue por conta própria; depois aparece `0x000FD05C` e o jogo continua normalmente. Não é um erro fatal.
 - **Tradução ao vivo**: em janela, código não coberto pelo build é traduzido durante a execução com o `clang++` portátil (`vu1-live`, `iop-live`, `ee-live`). As primeiras execuções podem ter pequenas pausas para compilar esses blocos.
 - **Memory card**: o cartão só é gravado quando o jogo faz alterações (flushing após ~50 quadros ou ao encerrar). Um cartão novo começa "unformatted"; o comportamento de formatar/salvar pelo menu do jogo não foi testado.
-- **Sem patch específico de jogo**: o port usa o backend como está; não há correções de compatibilidade específicas para 10.000 Bullets.
-- **Um único ambiente validado**: os testes foram feitos em Direct3D 12, janela 1x, renderizador Clássico, com teclado. Outras combinações de renderizador/escala/tela cheia devem funcionar (são opções do backend), mas não foram conferidas neste port.
+- **Modo PC parcial**: o mempatch troca as mensagens de memory card/salvamento gravadas como texto no executável; textos/logos desenhados como imagem continuam iguais aos do disco original.
+- **Renderizador PCSX2 como padrão**: a 0.2.0 ainda não tem uma verificação de ponta a ponta até o gameplay nesse renderizador; se algo renderizar errado, troque em *Renderizador* para **Clássico (renderer próprio)** e relate.
+- **Música**: só a faixa 3 foi identificada ("Junk! Junk! Junk!"); as demais (0–19) não têm nome. Sem ISO válida não há música.
+- **Atualização**: o launcher avisa e abre a página do release; não baixa nem instala sozinho.
 - **O jogo não é distribuído**: é obrigatório ter a própria ISO PAL `SLES-53481`. Outros discos/regiões são rejeitados pela validação e pelo runtime.
 
 ---
@@ -281,11 +378,13 @@ Nos testes, os menus do jogo responderam normalmente a `Espaço`/`Enter` (Cross)
 
 - **"ISO de outro jogo" / "SYSTEM.CNF não encontrado"** — a ISO precisa ser a versão PAL de 10.000 Bullets, serial `SLES-53481`, com setor de 2048 bytes. ISO compactada (`.zip`, `.7z`) não é aceita diretamente pelo launcher.
 - **"Git não encontrado"** ao preparar o backend — instale o Git para Windows e reabra o terminal/launcher.
+- **Falha ao aplicar patches** — rode `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\apply-patches.ps1 -Check` para ver qual patch não aplica; normalmente indica que o backend em `backend/` não está no commit `8e7b63b` (apague `backend/` ou rode `scripts\setup-backend.ps1` de novo).
 - **Falha ao compilar o launcher** — instale o MinGW-w64 (g++ 13+) ou passe `-Compiler` e `-Windres` para `scripts\build-launcher.ps1`. No release o `BulletsRecomp.exe` já vem compilado.
 - **Build demorado na primeira vez** — é o download do toolchain portátil (~1 GB) e a compilação de 373 unidades C++ + runtime. Acompanhe em `saves\logs\build-*.log` ou `build-game.log`.
-- **Jogo lento/engasgando** — feche outros programas pesados; a tradução ao vivo compila blocos na primeira execução. Opções de escala e renderizador ficam na aba Configurações.
-- **"Runner não encontrado"** — clique em **Preparar / Compilar** (o `ps2run.exe` fica em `backend\build\native-10000bullets\`).
-- **Reportar um problema** — pressione **F9** no jogo para gerar o relatório e anexe `saves\logs\ps2run_*.log` (e o `launcher-*.log` correspondente).
+- **Jogo lento/engasgando** — feche outros programas pesados; a tradução ao vivo compila blocos na primeira execução. Em *OTIMIZAÇÕES & FLUIDEZ* dá para trocar o renderizador e a escala, e desligar opções.
+- **Sem música no launcher** — confira a chave *Música do launcher* e o estado da ISO no rodapé; veja em `saves\logs\launcher-*.log` a linha `[música]`.
+- **"Runner não encontrado"** — clique em **PREPARAR PORT** (o `ps2run.exe` fica em `backend\build\native-10000bullets\`).
+- **Reportar um problema** — pressione **F9** no jogo para gerar o relatório e anexe `saves\logs\ps2run_*.log` e o `saves\logs\launcher-*.log` correspondente.
 
 ---
 
@@ -298,16 +397,18 @@ O launcher tem um autoteste sem interface gráfica:
 # opcional: --config <caminho do launcher.ini a testar>
 ```
 
-Ele exercita: normalização de texto e formatação de bytes, aspas de argumentos, leitura/gravação/sanitização do `launcher.ini`, preservação do `keys.ini`, resolução de caminhos, plano de execução (argumentos e ambiente), comando de compilação, formato de timestamp, validação de ISO inválida e da ISO real (se existir), detecção de ISO, presença dos scripts/backend/runner e o `ProcessRunner` (processo filho com pipes e ambiente próprio).
+Ele exercita 23 verificações: normalização de texto e formatação de bytes, aspas de argumentos, serial do BOOT2, leitura/gravação/sanitização do `launcher.ini` (roundtrip, padrões, arquivo legado 0.1.0 e valores inválidos), preservação do `keys.ini`, resolução de caminhos, plano de execução (argumentos e variáveis de ambiente: carregamento rápido, modo PC, botões Xbox, pontos de habilidade), comando de compilação, timestamp, validação de ISO inválida e da ISO real, detecção de ISO, **mempatch PC** (80 blocos iguais à referência), **pack Xbox** (2 PNGs), **música VDS** (20 streams, cache e faixa 3 "Junk! Junk! Junk!" decodificada, com checagem de amostras no limite < 0,05% e RMS entre 0,03 e 0,5), comparação de versões, consulta ao GitHub, presença dos scripts/backend/runner e o `ProcessRunner`.
 
-Saída: linhas `PASS`/`FAIL` e `RESULT N passed, M failed, S skipped`; código de saída 0 se tudo passou, 1 caso contrário. No release 0.1.0: **16 passed, 0 failed, 0 skipped**. Sem a ISO ou sem o runner compilado, os testes correspondentes aparecem como `SKIP` (não são falhas).
+Saída: linhas `PASS`/`FAIL` e `RESULT N passed, M failed, S skipped`; código de saída 0 se tudo passou, 1 caso contrário. No projeto completo (com backend e ISO): **23 passed, 0 failed, 0 skipped**. Num release recém-extraído, sem backend/ISO, o autoteste passa com `SKIP` nos itens que dependem deles (`projeto` informa que o backend será baixado pelo **Preparar port**; `mempatch-pc`, `musica-vds` e `runner-presente` podem aparecer como `SKIP`) — nenhum `FAIL`. Sem rede, `github-update` vira `SKIP`.
 
 ---
 
 ## Aviso legal e licenças
 
-- **10.000 Bullets** é marca e obra de seus respectivos detentores (© Taito Corp. 2005). Este repositório **não contém** a ISO, arquivos do jogo, código recompilado do jogo nem executáveis derivados do jogo. O `ps2run.exe` e o código em `backend\generated\` são gerados localmente a partir da ISO do usuário e não devem ser redistribuídos.
-- **Backend**: [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) — licença **GPL-3.0** (com componentes sob outras licenças indicadas em `LICENSE-MIT.txt` e `NOTICE.txt` do próprio repositório), incluindo o renderer PCSX2 GS derivado do PCSX2 (GPL-3.0). O backend é baixado à parte pelo `scripts\setup-backend.ps1` e não é redistribuído aqui.
+- **10.000 Bullets** é marca e obra de seus respectivos detentores (© Taito Corp. 2005). Este repositório **não contém** a ISO, arquivos do jogo, código recompilado do jogo, áudio do jogo nem executáveis derivados do jogo. O `ps2run.exe`, o código em `backend\generated\` e os arquivos em `saves\music\` são gerados localmente a partir da ISO do usuário e não devem ser redistribuídos.
+- **Arte do herói**: `launcher\art\hero_source.jpg` é a ilustração promocional de 10.000 Bullets com o selo "PC RECOMPILATION v1.0" fornecida pelo autor do projeto; `hero.png` é apenas uma composição dessa arte (arte inteira centralizada no quadro, margens escuras lisas e base em degradê, sem texto sobreposto) gerada por `scripts\make-hero.ps1`. Os direitos da ilustração são da Taito Corp. / de seus autores; se for redistribuir o projeto publicamente, substitua `hero_source.jpg`/`hero.png` por arte própria ou remova-as (o launcher funciona sem a arte, só com o fundo escuro).
+- **Pack de botões Xbox**: `pack\xbox\*.png` são desenhos próprios gerados por `scripts\make-xbox-pack.ps1`, sem recortes de assets do jogo.
+- **Backend**: [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) — licença **GPL-3.0** (com componentes sob outras licenças indicadas em `LICENSE-MIT.txt` e `NOTICE.txt` do próprio repositório), incluindo o renderer PCSX2 GS derivado do PCSX2 (GPL-3.0). O backend é baixado à parte pelo `scripts\setup-backend.ps1` e não é redistribuído aqui. Os patches em `patches/` são alterações sobre esse backend GPL-3.0.
 - **Launcher e scripts deste repositório**: código original em C++20/PowerShell. Nenhuma licença própria foi definida pelo autor até o momento.
 - Use apenas com uma cópia do disco que você possui legalmente.
 
@@ -317,4 +418,4 @@ Saída: linhas `PASS`/`FAIL` e `RESULT N passed, M failed, S skipped`; código d
 
 - **ps2nr / ps2-native-recomp** — exoteric33 e contribuidores (tradução estática EE/VU, runtime, renderer clássico, pipeline `port.sh`, toolchain portátil).
 - **PCSX2** — renderer GS alternativo embutido no backend.
-- **BulletsRecomp** — launcher Win32, scripts de build, autoteste e documentação.
+- **BulletsRecomp** — launcher Win32, patches, scripts de build, autoteste e documentação.
