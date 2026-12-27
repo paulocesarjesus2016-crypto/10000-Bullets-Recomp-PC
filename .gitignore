@@ -1,0 +1,19 @@
+# Build
+/BulletsRecomp.exe
+/launcher/build/
+/backend/
+/saves/
+
+# Logs, capturas e artefatos de teste
+*.log
+/windowed-shots*/
+/quicktest*/
+/test-artifacts/
+/selftest-report.txt
+/dist/
+
+# Configuração local (contém o caminho da ISO desta máquina)
+/launcher.ini
+
+# Referências baixadas durante o desenvolvimento
+/_ref/
