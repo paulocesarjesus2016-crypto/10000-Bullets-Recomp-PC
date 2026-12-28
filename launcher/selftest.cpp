@@ -404,6 +404,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                   paths.memcardPath == L"C:\\Games\\BulletsRecomp\\saves\\memcard.ps2" &&
                   paths.mempatchPath == L"C:\\Games\\BulletsRecomp\\saves\\mempatch_pc.txt" &&
                   paths.texpackDir == L"C:\\Games\\BulletsRecomp\\saves\\texpack" &&
+                  paths.packPtbrDir == L"C:\\Games\\BulletsRecomp\\pack\\ptbr" &&
                   paths.packSourceDir == L"C:\\Games\\BulletsRecomp\\pack\\xbox" &&
                   paths.buildScript == L"C:\\Games\\BulletsRecomp\\scripts\\build-game.ps1";
         r.check(ok, L"paths", L"estrutura de pastas resolvida a partir do .exe", L"caminho resolvido diferente do esperado: runner=" + paths.runnerExe);
@@ -480,11 +481,19 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok2 = ok2 && envValue(p2, L"PS2_CD_FAST", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_TITLE_CLEAN", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_MEMPATCH", f) == L"" && f;
-        ok2 = ok2 && envValue(p2, L"PS2_TEX_PACK", f) == L"" && f;
+        // O pack de texturas da tradução pt-BR vale mesmo com o chip de botões Xbox desligado:
+        // havendo PNGs em saves\texpack (aqui o fake.png), o plano exporta PS2_TEX_PACK.
+        ok2 = ok2 && envValue(p2, L"PS2_TEX_PACK", f) == tmpPaths.texpackDir && f;
         ok2 = ok2 && envValue(p2, L"PS2_SKILL_POINTS", f) == L"" && f;
         for (const auto& [k, v] : p2.env) {
             if (k == L"PS2_PRESENT_MODE" || k == L"PS2_EE_SPEED") ok2 = false;
         }
+        // Sem nenhum PNG em saves\texpack o plano não exporta o pack (PS2_TEX_PACK vazio).
+        fs::remove(fs::path(joinPath(tmpPaths.texpackDir, L"fake.png")), ec);
+        LaunchPlan pNoPack = buildLaunchPlan(tmpPaths, minimal, iso, false);
+        const bool okNoPack = pNoPack.ok && envValue(pNoPack, L"PS2_TEX_PACK", f) == L"" && f;
+        ok2 = ok2 && okNoPack;
+        writeFileText(joinPath(tmpPaths.texpackDir, L"fake.png"), L"x");
 
         // Otimizações ligadas com arquivos presentes: env aponta para saves\mempatch_pc.txt e saves\texpack;
         // pontos de habilidade funcionam mesmo sem o mempatch.
@@ -670,35 +679,34 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         }
     }
 
-    // 8. Pack de botões Xbox --------------------------------------------------
+    // 8. Packs de textura (tradução pt-BR sempre + botões Xbox opcional) -------
     {
-        if (!dirExists(real.packSourceDir)) {
-            r.skip(L"pack-xbox", L"pasta pack\\xbox ausente em " + real.packSourceDir);
+        if (!dirExists(real.packPtbrDir)) {
+            r.skip(L"pack-texturas", L"pasta pack\\ptbr ausente em " + real.packPtbrDir);
         } else {
+            const std::vector<std::wstring> ptbr = listPng(real.packPtbrDir);
+            const std::vector<std::wstring> xbox = dirExists(real.packSourceDir) ? listPng(real.packSourceDir) : std::vector<std::wstring>{};
             Paths tp = real;
             tp.texpackDir = joinPath(tmpRoot, L"texpack");
             std::wstring err;
-            const bool okSync = syncXboxPack(tp, &err);
-            std::vector<std::wstring> srcs;
-            for (const auto& entry : fs::directory_iterator(fs::path(real.packSourceDir), ec)) {
-                if (!entry.is_regular_file()) continue;
-                const std::wstring n = toLower(entry.path().filename().wstring());
-                if (n.size() >= 4 && n.substr(n.size() - 4) == L".png") srcs.push_back(entry.path().filename().wstring());
+            // Tradução pt-BR SEMPRE (mesmo com o chip de botões Xbox desligado).
+            const bool ok1 = syncTexturePacks(tp, false, &err);
+            const std::vector<std::wstring> after1 = listPng(tp.texpackDir);
+            size_t copiedP = 0, sameP = 0, pngOkP = 0;
+            for (const auto& n : ptbr) {
+                const std::string a = readBytes(joinPath(real.packPtbrDir, n)), b = readBytes(joinPath(tp.texpackDir, n));
+                if (!b.empty()) ++copiedP;
+                if (!a.empty() && a == b) ++sameP;
+                if (b.size() > 8 && b[0] == '\x89' && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') ++pngOkP;
             }
-            size_t copied = 0, same = 0, pngOk = 0;
-            for (const auto& n : srcs) {
-                const std::wstring s = joinPath(real.packSourceDir, n), d = joinPath(tp.texpackDir, n);
-                if (!fileExists(d)) continue;
-                ++copied;
-                const std::string a = readBytes(s), b = readBytes(d);
-                if (!a.empty() && a == b) ++same;
-                if (b.size() > 8 && b[0] == '\x89' && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') ++pngOk;
-            }
+            // Sem o Xbox, nenhum PNG do pack Xbox pode aparecer em saves\texpack.
+            bool xboxLeak = false;
+            for (const auto& n : xbox) if (fileExists(joinPath(tp.texpackDir, n))) xboxLeak = true;
             // Re-sincronização: conteúdo alterado (mesmo tamanho) deve ser restaurado e PNG antigo removido.
-            bool resyncOk = false;
-            if (okSync && !srcs.empty()) {
-                const std::wstring firstSrc = joinPath(real.packSourceDir, srcs[0]);
-                const std::wstring firstDst = joinPath(tp.texpackDir, srcs[0]);
+            bool resyncPtbr = false;
+            if (ok1 && !ptbr.empty()) {
+                const std::wstring firstSrc = joinPath(real.packPtbrDir, ptbr[0]);
+                const std::wstring firstDst = joinPath(tp.texpackDir, ptbr[0]);
                 const std::string orig = readBytes(firstSrc);
                 std::string altered = orig;
                 if (altered.size() > 8) altered[altered.size() / 2] = static_cast<char>(altered[altered.size() / 2] ^ 0xFF);
@@ -712,15 +720,38 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                 }
                 const size_t beforeCount = listPng(tp.texpackDir).size();
                 std::wstring err2;
-                const bool ok2 = syncXboxPack(tp, &err2);
-                resyncOk = ok2 && beforeCount == srcs.size() + 1 && readBytes(firstDst) == orig &&
-                           listPng(tp.texpackDir).size() == srcs.size() && !fileExists(joinPath(tp.texpackDir, L"obsoleto-antigo.png"));
+                const bool ok2 = syncTexturePacks(tp, false, &err2);
+                resyncPtbr = ok2 && beforeCount == ptbr.size() + 1 && readBytes(firstDst) == orig &&
+                             listPng(tp.texpackDir).size() == ptbr.size() && !fileExists(joinPath(tp.texpackDir, L"obsoleto-antigo.png"));
             }
-            const bool ok = okSync && srcs.size() >= 4 && copied == srcs.size() && same == srcs.size() && pngOk == srcs.size() && resyncOk;
-            r.check(ok, L"pack-xbox",
-                    std::to_wstring(srcs.size()) + L" PNGs próprios sincronizados de pack\\xbox para saves\\texpack (idênticos, assinatura PNG ok; re-sincroniza alterado e remove obsoleto)",
-                    okSync ? (L"origem=" + std::to_wstring(srcs.size()) + L" copiados=" + std::to_wstring(copied) + L" iguais=" + std::to_wstring(same) + L" png=" + std::to_wstring(pngOk) + L" resync=" + (resyncOk ? L"ok" : L"falhou"))
-                           : (L"syncXboxPack falhou: " + err));
+            // Ligando o chip de botões Xbox: os PNGs de pack\xbox entram junto com os do pt-BR.
+            std::wstring err3;
+            const bool okX = syncTexturePacks(tp, true, &err3);
+            const size_t countX = listPng(tp.texpackDir).size();
+            size_t sameX = 0;
+            for (const auto& n : xbox) {
+                const std::string a = readBytes(joinPath(real.packSourceDir, n)), b = readBytes(joinPath(tp.texpackDir, n));
+                if (!a.empty() && a == b) ++sameX;
+            }
+            // Desligando de novo: os PNGs do Xbox saem, os do pt-BR ficam.
+            std::wstring err4;
+            const bool okOff = syncTexturePacks(tp, false, &err4);
+            const std::vector<std::wstring> afterOff = listPng(tp.texpackDir);
+            bool xboxGone = true;
+            for (const auto& n : xbox) if (fileExists(joinPath(tp.texpackDir, n))) xboxGone = false;
+            bool ptbrKept = afterOff.size() == ptbr.size();
+            for (const auto& n : ptbr) if (!fileExists(joinPath(tp.texpackDir, n))) ptbrKept = false;
+            const bool ok = ok1 && after1.size() == ptbr.size() && copiedP == ptbr.size() && sameP == ptbr.size() &&
+                            pngOkP == ptbr.size() && !xboxLeak && resyncPtbr && okX && countX == ptbr.size() + xbox.size() &&
+                            sameX == xbox.size() && okOff && xboxGone && ptbrKept;
+            r.check(ok, L"pack-texturas",
+                    std::to_wstring(ptbr.size()) + L" PNGs próprios de pack\\ptbr (tradução, sempre) + " + std::to_wstring(xbox.size()) +
+                    L" de pack\\xbox (opcional) sincronizados em saves\\texpack; re-sincroniza alterado, remove obsoleto e tira o Xbox ao desligar",
+                    ok1 ? (L"ptbr=" + std::to_wstring(after1.size()) + L"/" + std::to_wstring(ptbr.size()) + L" iguais=" + std::to_wstring(sameP) +
+                           L" png=" + std::to_wstring(pngOkP) + L" vazouXbox=" + (xboxLeak ? L"sim" : L"nao") + L" resync=" + (resyncPtbr ? L"ok" : L"falhou") +
+                           L" comXbox=" + std::to_wstring(countX) + L"/" + std::to_wstring(ptbr.size() + xbox.size()) + L" iguaisX=" + std::to_wstring(sameX) +
+                           L" semXbox=" + std::to_wstring(afterOff.size()) + L" removeuX=" + (xboxGone ? L"sim" : L"nao"))
+                          : (L"syncTexturePacks falhou: " + err));
         }
     }
 

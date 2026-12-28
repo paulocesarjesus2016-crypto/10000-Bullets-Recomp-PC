@@ -137,6 +137,19 @@ bool dirExists(const std::wstring& path) {
     return fs::is_directory(fs::path(path), ec);
 }
 
+// true se a pasta existe e tem ao menos um PNG (o runtime só carrega o pack se houver substituições).
+bool dirHasPng(const std::wstring& path) {
+    if (!dirExists(path)) return false;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(fs::path(path), ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file()) continue;
+        const std::wstring name = toLower(entry.path().filename().wstring());
+        if (name.size() >= 4 && name.substr(name.size() - 4) == L".png") return true;
+    }
+    return false;
+}
+
 bool ensureDir(const std::wstring& path) {
     if (path.empty()) return false;
     std::error_code ec;
@@ -678,29 +691,38 @@ static bool sameFileContents(const std::wstring& a, const std::wstring& b) {
     return !fa.bad() && !fb.bad();
 }
 
-// Copia o pack de botões Xbox (PNGs próprios, desenhados por scripts\make-xbox-pack.ps1)
-// de pack\xbox para saves\texpack. Nada do jogo é redistribuído.
-// Compara o conteúdo (não só o tamanho) e remove PNGs antigos que não existem mais em pack\xbox.
-bool syncXboxPack(const Paths& paths, std::wstring* error) {
-    if (!dirExists(paths.packSourceDir)) {
-        if (error) *error = L"Pack de botões Xbox ausente em: " + paths.packSourceDir;
+// Sincroniza os packs de textura (PNGs próprios, desenhados por scripts\make-ptbr-pack.py
+// e scripts\make-xbox-pack.ps1) para saves\texpack. Nada do jogo é redistribuído.
+//   - pack\ptbr: tradução pt-BR (tutoriais, HUD, menus, tela de título...), SEMPRE aplicada;
+//   - pack\xbox: botões Xbox, aplicado só com xbox=true (chip "Botões Xbox").
+// Compara o conteúdo (não só o tamanho) e remove de saves\texpack os PNGs que não existem
+// mais nos packs ativos (ex.: pack Xbox desligado não deixa PNGs antigos para trás).
+bool syncTexturePacks(const Paths& paths, bool xbox, std::wstring* error) {
+    std::vector<std::wstring> sources;
+    if (dirExists(paths.packPtbrDir)) sources.push_back(paths.packPtbrDir);
+    if (xbox && dirExists(paths.packSourceDir)) sources.push_back(paths.packSourceDir);
+    if (sources.empty()) {
+        if (error) *error = L"Packs de textura ausentes em: " + paths.packPtbrDir;
         return false;
     }
     ensureDir(paths.texpackDir);
     std::error_code ec;
     int copied = 0, removed = 0;
     std::set<std::wstring> keep;
-    for (const auto& entry : fs::directory_iterator(fs::path(paths.packSourceDir), ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file()) continue;
-        const std::wstring name = entry.path().filename().wstring();
-        if (toLower(name.size() >= 4 ? name.substr(name.size() - 4) : name) != L".png") continue;
-        keep.insert(toLower(name));
-        const std::wstring src = joinPath(paths.packSourceDir, name);
-        const std::wstring dst = joinPath(paths.texpackDir, name);
-        // mantém o pack sincronizado com a versão do launcher (conteúdo idêntico)
-        if (!fileExists(dst) || !sameFileContents(src, dst)) {
-            if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) ++copied;
+    for (const auto& dir : sources) {
+        std::error_code ecDir;
+        for (const auto& entry : fs::directory_iterator(fs::path(dir), ecDir)) {
+            if (ecDir) break;
+            if (!entry.is_regular_file()) continue;
+            const std::wstring name = entry.path().filename().wstring();
+            if (toLower(name.size() >= 4 ? name.substr(name.size() - 4) : name) != L".png") continue;
+            keep.insert(toLower(name));
+            const std::wstring src = joinPath(dir, name);
+            const std::wstring dst = joinPath(paths.texpackDir, name);
+            // mantém o pack sincronizado com a versão do launcher (conteúdo idêntico)
+            if (!fileExists(dst) || !sameFileContents(src, dst)) {
+                if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) ++copied;
+            }
         }
     }
     std::error_code ec2;
@@ -1446,6 +1468,7 @@ Paths resolvePaths(const std::wstring& exePath, const std::wstring& configPath, 
     p.memcardPath = joinPath(p.savesDir, L"memcard.ps2");
     p.mempatchPath = joinPath(p.savesDir, L"mempatch_pc.txt");
     p.texpackDir = joinPath(p.savesDir, L"texpack");
+    p.packPtbrDir = joinPath(joinPath(p.rootDir, L"pack"), L"ptbr");
     p.packSourceDir = joinPath(joinPath(p.rootDir, L"pack"), L"xbox");
     p.musicIndexPath = joinPath(p.musicDir, L"index.txt");
     p.buildScript = joinPath(p.scriptsDir, L"build-game.ps1");
@@ -1545,7 +1568,9 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
         plan.env.emplace_back(L"PS2_MEMPATCH", paths.mempatchPath);
     else
         plan.env.emplace_back(L"PS2_MEMPATCH", L"");
-    if (cfg.xboxButtons && dirExists(paths.texpackDir))
+    // Packs de textura (tradução pt-BR sempre + botões Xbox conforme o chip): o runtime substitui
+    // as texturas do jogo pelos PNGs de saves\texpack (sincronizado pelo launcher antes de jogar).
+    if (dirHasPng(paths.texpackDir))
         plan.env.emplace_back(L"PS2_TEX_PACK", paths.texpackDir);
     else
         plan.env.emplace_back(L"PS2_TEX_PACK", L"");

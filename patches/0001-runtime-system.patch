@@ -83,7 +83,7 @@ index 2ba8047..62060f8 100644
      // boundary is not a gap in the image. Say so once, and say it when a read comes back short (the rest is filled with
      // zeros, which would otherwise go unnoticed). PS2_TRACE_DISC=1 prints every read in layer 1 and past the 4 GiB line.
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..f8d95e4 100644
+index c79a457..7c90712 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -52,6 +52,7 @@
@@ -94,7 +94,7 @@ index c79a457..f8d95e4 100644
  #include <stdexcept>
  #ifndef __EMSCRIPTEN__
  #include <condition_variable>
-@@ -353,6 +354,295 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -353,6 +354,298 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -255,12 +255,15 @@ index c79a457..f8d95e4 100644
 +    const std::uint32_t mgr = ld32(0x802810u);
 +    if (mgr < 0x100000u || mgr >= 0x01FFF000u) return;   // fora do jogo / boot
 +    if (fixed_aim) {
-+        // MIRA FIXA: enquanto o jogador mira com R1 e ha alvo travado, o bloco de mira do
-+        // gerenciador (+0x130 ativo, +0x134 alvo valido, +0x138 estreitamento 0..1 do marca,
-+        // +0x320 janela do "Critical Shot") e mantido no ponto fixo: +0x138 = 1.0 e +0x320 = 1.
++        // MIRA FIXA: o marcador de alvo (anel tracejado) tem raio (1 - +0x138) * 96 + 32 px
++        // (0x38010c) e abre de novo (0x138 = 0) a cada tiro (0x384190), quando o alvo sai de
++        // alcance (0x37fb64) e ao (re)iniciar a mira (0x3812c8/0x381378/0x37bfc8/0x37cc68).
++        // Os patches de codigo (FIXED_AIM_PATCHES, aplicados junto com os patches do jogo)
++        // trocam esses resets por +0x138 = 1.0 e anulam a janela do "Critical Shot" (+0x320),
++        // e aqui +0x138 e mantido em 1.0 e +0x320 = 1 a cada quadro enquanto ha alvo travado.
++        static bool logged_aim = false;
++        store_f32(mgr + 0x138u, 1.0f);
 +        if (ld32(mgr + 0x130u) != 0 && ld32(mgr + 0x134u) != 0) {
-+            static bool logged_aim = false;
-+            store_f32(mgr + 0x138u, 1.0f);
 +            st32(mgr + 0x320u, 1u);
 +            if (!logged_aim) {
 +                logged_aim = true;
@@ -390,7 +393,7 @@ index c79a457..f8d95e4 100644
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -374,6 +664,7 @@ void apply_patches(bool boot) {
+@@ -374,6 +667,7 @@ void apply_patches(bool boot) {
              const Patch &p = g_options.wide_patches[i];
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
@@ -398,7 +401,7 @@ index c79a457..f8d95e4 100644
  }
  
  // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
-@@ -988,6 +1279,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
+@@ -988,6 +1282,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
      }
  }
  
@@ -453,7 +456,7 @@ index c79a457..f8d95e4 100644
  }
  
  bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-@@ -1045,7 +1384,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+@@ -1045,7 +1387,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
              }
          }
      }
@@ -461,6 +464,67 @@ index c79a457..f8d95e4 100644
 +    if (boot_program) {
 +        apply_mempatch();
 +        note_program_words();
++    }
+     return true;
+ }
+ 
+@@ -1774,6 +2119,47 @@ bool parse_press(const std::string &spec, Press &press) {
+     return true;
+ }
+ 
++// PS2_FIXED_AIM=1: patches de codigo da MIRA FIXA (jogados junto com os patches do jogo,
++// lugar 1 = reaplicados a cada quadro como os patches .pnach). O anel do marcador de alvo
++// deixa de abrir: as escolhas por dificuldade que zeravam +0x138 viram "sempre 1.0" (branch
++// incondicional no lugar do beq/beql que pulava o valor 1.0), os resets de +0x138/+0x324/
++// +0x320 depois do tiro e ao perder o alvo viram NOP, e a janela do Critical Shot (+0x320)
++// passa a ser sempre 1 durante a mira (os dois testes de tempo em 0x37fa3c/4c/58 viram NOP).
++struct FixedAimPatch { std::uint32_t address; std::uint32_t value; };
++constexpr FixedAimPatch kFixedAimPatches[] = {
++    // 0x37bfec beq   v0,v1,0x37bff8  -> b 0x37bff8      (inicio da mira: +0x138 = 1.0)
++    {0x0037bfecu, 0x10000002u},
++    // 0x37cc88 beql  v0,v1,0x37cc98  -> b 0x37cc98      (inicio da mira, outro caminho)
++    {0x0037cc88u, 0x10000003u},
++    // 0x3812f8 beq   v0,v1,0x381304  -> b 0x381304      (reset da mira: +0x138 = 1.0)
++    {0x003812f8u, 0x10000002u},
++    // 0x3813fc beq   v0,v1,0x381408  -> b 0x381408      (reset da mira: +0x138 = 1.0)
++    {0x003813fcu, 0x10000002u},
++    // 0x37fe0c beq   v0,v1,0x37fe18  -> b 0x37fe18      (desenho do marcador: +0x138 = 1.0)
++    {0x0037fe0cu, 0x10000002u},
++    // 0x380134 beq   v0,v1,0x380140  -> b 0x380140      (desenho do marcador: +0x138 = 1.0)
++    {0x00380134u, 0x10000002u},
++    // 0x37fa3c / 0x37fa4c / 0x37fa58: testes de tempo que zeravam +0x320 -> NOP (sempre 1)
++    {0x0037fa3cu, 0x00000000u},
++    {0x0037fa4cu, 0x00000000u},
++    {0x0037fa58u, 0x00000000u},
++    // 0x37fb64..6c: reset apos perder o alvo (+0x138/+0x324/+0x320 = 0) -> NOP
++    {0x0037fb64u, 0x00000000u},
++    {0x0037fb68u, 0x00000000u},
++    {0x0037fb6cu, 0x00000000u},
++    // 0x37fe1c/20 e 0x380144/48: +0x320 = 0 e +0x324 = 0 no desenho do marcador -> NOP
++    {0x0037fe1cu, 0x00000000u},
++    {0x0037fe20u, 0x00000000u},
++    {0x00380144u, 0x00000000u},
++    {0x00380148u, 0x00000000u},
++    // 0x3841c0/c8/cc: reset depois do tiro (+0x138 = 0/0.8x, +0x324 = 0, +0x320 = 0) -> NOP
++    {0x003841c0u, 0x00000000u},
++    {0x003841c8u, 0x00000000u},
++    {0x003841ccu, 0x00000000u},
++    // 0x3848c0: zera +0x320 durante o tiro (estados 5/6) -> NOP
++    {0x003848c0u, 0x00000000u},
++};
++
+ bool load_patches(const std::string &path) {
+     std::FILE *f = os::open(path, "r");
+     if (!f) return false;
+@@ -1783,6 +2169,12 @@ bool load_patches(const std::string &path) {
+     while (std::fscanf(f, "%u %lx %u %llx", &place, &address, &bytes, &value) == 4)
+         g_options.patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
+     std::fclose(f);
++    if (env_flag("PS2_FIXED_AIM")) {
++        for (const FixedAimPatch &p : kFixedAimPatches)
++            g_options.patches.push_back({1u, 4u, p.address, p.value});
++        std::fprintf(stderr, "[mod] PS2_FIXED_AIM: %zu patches de codigo da mira fixa carregados\n",
++                     sizeof(kFixedAimPatches) / sizeof(kFixedAimPatches[0]));
 +    }
      return true;
  }

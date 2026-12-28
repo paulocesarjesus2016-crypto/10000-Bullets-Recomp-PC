@@ -160,41 +160,41 @@ Draw-GoldBar 0
 # linha 1, y centro 18
 Draw-Bumper 'LB' 69 18 18 12
 Draw-Bumper 'RB' 90 18 18 12
-Draw-Label 'Change character' 102 12 78 12.5
+Draw-Label 'Trocar personagem' 102 12 80 12.5
 Draw-Dpad 192 18 9
-Draw-Label 'Select' 203 12.5 33 12
+Draw-Label 'Escolha' 203 12.5 33 12
 Draw-XboxButton 244.5 18 'A' $greenA 8.2
-Draw-Label 'Confirm' 255 12.5 45 12
+Draw-Label 'Confirmar' 255 12.5 45 12
 Draw-Bumper 'LB' 818 18 18 12
 Draw-Bumper 'RB' 839 18 18 12
-Draw-Label 'Change character' 851 12 78 12.5
+Draw-Label 'Trocar personagem' 851 12 80 12.5
 Draw-XboxButton 941 18 'Y' $yellowY 8.2
-Draw-Label 'Exit' 952 12.5 31 12
+Draw-Label 'Sair' 952 12.5 20 12
 # linha 2, y centro 43
 Draw-Bumper 'LB' 10 43 18 12
 Draw-Bumper 'RB' 32 43 18 12
-Draw-Label 'Change character' 45 38 86 11.5
+Draw-Label 'Trocar personagem' 45 38 88 11.5
 Draw-Dpad 144 43 9
-Draw-Label 'Select' 155 38 35 11.5
+Draw-Label 'Escolha' 155 38 35 11.5
 Draw-XboxButton 200 43 'A' $greenA 8.2
-Draw-Label 'Confirm' 210 38 43 11.5
+Draw-Label 'Confirmar' 210 38 41 11.5
 Draw-XboxButton 261.5 43 'B' $redB 8.2
-Draw-Label 'Exit' 272 38 25 11.5
+Draw-Label 'Sair' 272 38 20 11.5
 
 Draw-Dpad 372 43 9
-Draw-Label 'Select' 382 38 36 11.5
+Draw-Label 'Escolha' 382 38 36 11.5
 Draw-XboxButton 427 43 'A' $greenA 8.2
-Draw-Label 'Confirm' 437 38 45 11.5
+Draw-Label 'Confirmar' 437 38 45 11.5
 
 Draw-XboxButton 601 43 'B' $redB 8.2
-Draw-Label 'Exit' 611 38 22 11.5
+Draw-Label 'Sair' 611 38 20 11.5
 
 Draw-Dpad 833 43 9
-Draw-Label 'Select' 843 38 36 11.5
+Draw-Label 'Escolha' 843 38 36 11.5
 Draw-XboxButton 888 43 'A' $greenA 8.2
-Draw-Label 'Confirm' 898 38 43 11.5
+Draw-Label 'Confirmar' 898 38 41 11.5
 Draw-XboxButton 949 43 'B' $redB 8.2
-Draw-Label 'Exit' 959 38 26 11.5
+Draw-Label 'Sair' 959 38 20 11.5
 
 if ($Preview) {
     $pvPath = $Preview
@@ -216,23 +216,23 @@ New-Canvas 1024 32
 Draw-GoldBar 0
 # grupos: [9..179]  [198..364]  [452..574], y centro 19
 Draw-Dpad 18 19 9
-Draw-Label 'Select' 30 12.5 35 13
+Draw-Label 'Escolha' 30 12.5 35 13
 Draw-XboxButton 74 19 'A' $greenA 8.2
-Draw-Label 'Confirm' 85 12.5 44 13
+Draw-Label 'Confirmar' 85 12.5 44 13
 Draw-XboxButton 138 19 'Y' $yellowY 8.2
-Draw-Label 'Return' 148 12.5 33 13
+Draw-Label 'Voltar' 148 12.5 30 13
 
 Draw-Dpad 207 19 9
-Draw-Label 'Select' 219 12.5 35 13
+Draw-Label 'Escolha' 219 12.5 35 13
 Draw-XboxButton 263 19 'A' $greenA 8.2
-Draw-Label 'Confirm' 274 12.5 44 13
+Draw-Label 'Confirmar' 274 12.5 44 13
 Draw-XboxButton 327 19 'Y' $yellowY 8.2
-Draw-Label 'Exit' 337 12.5 27 13
+Draw-Label 'Sair' 337 12.5 21 13
 
 Draw-Dpad 461 19 9
-Draw-Label 'Select' 473 12.5 35 13
+Draw-Label 'Escolha' 473 12.5 35 13
 Draw-XboxButton 517 19 'A' $greenA 8.2
-Draw-Label 'Confirm' 528 12.5 46 13
+Draw-Label 'Confirmar' 528 12.5 46 13
 
 if ($Preview) {
     $pv = New-Object System.Drawing.Bitmap(($script:W * 2), ($script:H * 2 + 16))
@@ -302,7 +302,7 @@ function Draw-WindowAtlas([string]$letter, [System.Drawing.Color]$buttonColor) {
     Draw-SelectionBar 12 100 200 24
     # aviso "Cancel" com o botao Xbox correspondente (Y = triangulo; A = xis)
     Draw-XboxButton 239.5 112 $letter $buttonColor 10.4
-    Draw-Label 'Cancel' 258 104.4 52 15
+    Draw-Label 'Cancelar' 258 104.4 56 15
 }
 
 # Textura 3 (512x128): janela com Cancel do triangulo (PS2) -> botao Y

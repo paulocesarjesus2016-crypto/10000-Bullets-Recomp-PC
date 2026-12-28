@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.3.0";
+constexpr const wchar_t* kLauncherVersion = L"0.4.0";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -108,8 +108,9 @@ struct Paths {
     std::wstring keysIniPath; // saves\keys.ini
     std::wstring memcardPath; // saves\memcard.ps2
     std::wstring mempatchPath; // saves\mempatch_pc.txt (modo PC, gerado a partir do ELF)
-    std::wstring texpackDir;  // saves\texpack (pack de botões Xbox)
-    std::wstring packSourceDir; // root\pack\xbox (origem do pack, sem assets do jogo)
+    std::wstring texpackDir;  // saves\texpack (packs de textura: tradução pt-BR + botões Xbox)
+    std::wstring packPtbrDir; // root\pack\ptbr (tradução pt-BR das texturas, sempre aplicada)
+    std::wstring packSourceDir; // root\pack\xbox (pack de botões Xbox, opcional; sem assets do jogo)
     std::wstring musicIndexPath; // saves\music\index.txt
     std::wstring buildScript; // root\scripts\build-game.ps1
     std::wstring compilerExe; // backend\tools\portable\llvm-mingw\bin\clang++.exe
@@ -133,9 +134,11 @@ std::wstring managedKeysBlock(const Config& cfg);
 bool generatePcMempatch(const std::wstring& elfPath, const std::wstring& outPath, std::wstring* error = nullptr);
 
 // ---------------------------------------------------------------------------
-// Pack de botões Xbox (arquivos PNG próprios em pack\xbox -> saves\texpack)
+// Packs de textura (PNGs próprios em pack\ptbr e, opcionalmente, pack\xbox ->
+// saves\texpack). A tradução pt-BR (pack\ptbr) é sempre aplicada; o pack de
+// botões Xbox só entra com xbox=true. Remove PNGs obsoletos de saves\texpack.
 // ---------------------------------------------------------------------------
-bool syncXboxPack(const Paths& paths, std::wstring* error = nullptr);
+bool syncTexturePacks(const Paths& paths, bool xbox, std::wstring* error = nullptr);
 
 // ---------------------------------------------------------------------------
 // Música do launcher: localiza os streams VDS (ADPCM PS2) na ISO do usuário,

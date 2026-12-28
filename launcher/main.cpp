@@ -1731,10 +1731,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• 7 mods em MODS: novidade MIRA FIXA (R1) travando o Critical Shot no alvo",
-        L"• Sem opção de idioma: seleção pulada e patch de tradução pt-BR aplicado no jogo",
-        L"• Save sem “(8MB)” e HD REMASTER (4x, sharpest 2D, sem desentrelaçamento)",
-        L"• Launcher 0.3.0 · patches .pnach aplicados no preparo do port",
+        L"• Texturas em pt-BR: tutoriais, HUD, menus do hub, mapa, capítulos e tela de título",
+        L"• Packs de textura: pack\\ptbr (tradução, sempre) + pack\\xbox (botões Xbox em pt-BR)",
+        L"• Sem telas de idioma/vídeo; 7 mods com MIRA FIXA, HD REMASTER e diálogos em pt-BR",
+        L"• Launcher 0.4.0 · patches .pnach aplicados no preparo do port",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
@@ -2378,7 +2378,7 @@ void App::startGame() {
     const Paths p = resolvePaths(exePath_, paths_.configPath, cfg_);
     // Preparações do lançamento (na máquina do usuário, sem tocar na ISO nem no ELF):
     //  - Modo PC: gera saves\mempatch_pc.txt a partir do ELF extraído (mensagens de save com "PC");
-    //  - Botões Xbox: sincroniza pack\xbox -> saves\texpack.
+    //  - Packs de textura: tradução pt-BR (pack\ptbr, sempre) e botões Xbox (pack\xbox, conforme o chip) -> saves\texpack.
     if (cfg_.pcMode) {
         const std::wstring elf = elfPathFor(p, lastIso_);
         std::wstring perr;
@@ -2389,9 +2389,9 @@ void App::startGame() {
             logLine(L"Modo PC: executável do jogo não encontrado em " + elf + L"; mempatch não gerado.");
         }
     }
-    if (cfg_.xboxButtons) {
+    {
         std::wstring xerr;
-        if (!syncXboxPack(p, &xerr)) logLine(L"Botões Xbox: " + xerr);
+        if (!syncTexturePacks(p, cfg_.xboxButtons, &xerr)) logLine(L"Texturas: " + xerr);
     }
     const LaunchPlan plan = buildLaunchPlan(p, cfg_, lastIso_, true);
     if (!plan.ok) {

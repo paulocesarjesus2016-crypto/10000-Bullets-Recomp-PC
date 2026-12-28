@@ -1,7 +1,10 @@
 # Aplica os patches do BulletsRecomp no backend (ps2-native-recomp) de forma idempotente.
 # Uso: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\apply-patches.ps1 [-Backend <pasta>] [-Check]
 # Cada patch em patches\*.patch e testado com "git apply --reverse --check": se ja esta aplicado, pula;
-# senao aplica com "git apply". Assim rodar de novo nao duplica nem quebra o backend.
+# se ainda nao esta aplicado, aplica com "git apply".
+# Se algum patch nao encaixa nem como aplicado nem como novo (backend de uma versao anterior, com os
+# mesmos arquivos ja modificados por um patch antigo do BulletsRecomp), os arquivos tocados pelos
+# patches voltam ao commit do backend (git checkout --) e todos os patches sao aplicados de novo.
 # Com -Check, so confere (nao altera nada) e sai com codigo 1 se algum patch nao encaixar.
 param(
     [string]$Backend = '',
@@ -26,18 +29,67 @@ function Invoke-GitQuiet {
     return $code
 }
 
-$applied = 0
-$missing = 0
-foreach ($file in (Get-ChildItem -LiteralPath $patches -Filter '*.patch' | Sort-Object Name)) {
-    $already = (Invoke-GitQuiet @('-C', $Backend, 'apply', '--reverse', '--check', $file.FullName)) -eq 0
-    if ($already) {
-        Write-Host "[patches] ja aplicado: $($file.Name)"
-        continue
+$list = @(Get-ChildItem -LiteralPath $patches -Filter '*.patch' | Sort-Object Name)
+if ($list.Count -eq 0) { Write-Host '[patches] nenhum patch em patches\.'; exit 0 }
+
+# arquivos tocados pelos patches (linhas "+++ b/caminho")
+$allFiles = @{}
+$state = @{}   # FullName -> 'applied' | 'new' | 'conflict'
+$hasConflict = $false
+foreach ($file in $list) {
+    foreach ($line in (Get-Content -LiteralPath $file.FullName -Encoding ASCII)) {
+        if ($line -match '^\+\+\+ b/(.+)$') {
+            $rel = $Matches[1].Trim()
+            if ($rel -ne '/dev/null') { $allFiles[$rel] = $true }
+        }
     }
-    $can = (Invoke-GitQuiet @('-C', $Backend, 'apply', '--check', $file.FullName)) -eq 0
-    if (-not $can) {
-        Write-Host "[patches] AVISO: $($file.Name) nao encaixa neste backend (commit diferente?); pulando."
-        $missing++
+    if ((Invoke-GitQuiet @('-C', $Backend, 'apply', '--reverse', '--check', $file.FullName)) -eq 0) {
+        $state[$file.FullName] = 'applied'
+    }
+    elseif ((Invoke-GitQuiet @('-C', $Backend, 'apply', '--check', $file.FullName)) -eq 0) {
+        $state[$file.FullName] = 'new'
+    }
+    else {
+        $state[$file.FullName] = 'conflict'
+        $hasConflict = $true
+    }
+}
+
+if ($hasConflict) {
+    if ($Check) {
+        foreach ($file in $list) {
+            switch ($state[$file.FullName]) {
+                'applied'  { Write-Host "[patches] ja aplicado: $($file.Name)" }
+                'new'      { Write-Host "[patches] aplicavel (nao aplicado): $($file.Name)" }
+                'conflict' { Write-Host "[patches] CONFLITO: $($file.Name) (backend de versao anterior?)" }
+            }
+        }
+        exit 1
+    }
+    Write-Host '[patches] backend com patches de uma versao anterior; restaurando os arquivos dos patches e aplicando tudo de novo.'
+    $filesSorted = @($allFiles.Keys | Sort-Object)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & git -C $Backend checkout -- @filesSorted *> $null
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    if ($code -ne 0) { throw 'git checkout dos arquivos dos patches falhou' }
+    $applied = 0
+    foreach ($file in $list) {
+        if ((Invoke-GitQuiet @('-C', $Backend, 'apply', $file.FullName)) -ne 0) {
+            throw "Falha ao aplicar $($file.Name) depois de restaurar o backend"
+        }
+        Write-Host "[patches] aplicado: $($file.Name)"
+        $applied++
+    }
+    Write-Host "[patches] $applied patch(es) aplicado(s) agora."
+    exit 0
+}
+
+$applied = 0
+foreach ($file in $list) {
+    if ($state[$file.FullName] -eq 'applied') {
+        Write-Host "[patches] ja aplicado: $($file.Name)"
         continue
     }
     if ($Check) {
@@ -51,5 +103,4 @@ foreach ($file in (Get-ChildItem -LiteralPath $patches -Filter '*.patch' | Sort-
     $applied++
 }
 Write-Host "[patches] $applied patch(es) aplicado(s) agora."
-if ($Check -and $missing -gt 0) { exit 1 }
 exit 0
