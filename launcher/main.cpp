@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• MUNIÇÃO 500/80 e MUNIÇÃO 50: pentes ampliados com HUD de 3 dígitos (×100 a ×500)",
-        L"• Texturas pt-BR (pack\\ptbr) + botões Xbox (pack\\xbox) e diálogos pt-BR (846 falas)",
-        L"• Sem telas de idioma/vídeo; 8 mods com MIRA FIXA, HD REMASTER e save PC-nativo",
-        L"• Launcher 0.5.0 · patches .pnach aplicados no preparo do port",
+        L"• Texturas pt-BR: 70 próprias (título, opções, controles, save/load, preparo, pausa, resultado)",
+        L"• Diálogos pt-BR (846 falas), save/load, Sim/Não, resultado de fase e habilidades no .pnach",
+        L"• Tutoriais 1–8, hub, seleção de fase, pausa e resultado validados em tela; 8 mods",
+        L"• Launcher 0.6.0 · patches .pnach aplicados no preparo do port",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
