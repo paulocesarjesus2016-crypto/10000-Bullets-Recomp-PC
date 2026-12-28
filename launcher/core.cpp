@@ -383,6 +383,7 @@ bool loadConfig(const std::wstring& path, Config& out, std::wstring* error) {
     getBool(L"launch.hd_remaster", out.hdRemaster);
     getInt(L"mods.skill_points", out.skillPoints);
     getBool(L"mods.ammo50", out.modAmmo50);
+    getBool(L"mods.ammo500", out.modAmmo500);
     getBool(L"mods.fast_reload", out.modFastReload);
     getBool(L"mods.slow_gage_drain", out.modSlowGageDrain);
     getBool(L"mods.fast_gage_fill", out.modFastGageFill);
@@ -441,6 +442,7 @@ bool saveConfig(const std::wstring& path, const Config& cfgIn, std::wstring* err
     t += L"[mods]\r\n";
     t += L"skill_points=" + std::to_wstring(cfg.skillPoints) + L"\r\n";
     t += std::wstring(L"ammo50=") + (cfg.modAmmo50 ? L"on" : L"off") + L"\r\n";
+    t += std::wstring(L"ammo500=") + (cfg.modAmmo500 ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"fast_reload=") + (cfg.modFastReload ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"slow_gage_drain=") + (cfg.modSlowGageDrain ? L"on" : L"off") + L"\r\n";
     t += std::wstring(L"fast_gage_fill=") + (cfg.modFastGageFill ? L"on" : L"off") + L"\r\n";
@@ -1586,6 +1588,7 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
         plan.env.emplace_back(L"PS2_SKILL_POINTS", L"");
     // Mods de jogo (cartao MODS do launcher): cada um vira uma variavel de ambiente lida pelo runtime.
     plan.env.emplace_back(L"PS2_AMMO50", cfg.modAmmo50 ? L"1" : L"");
+    plan.env.emplace_back(L"PS2_AMMO500", cfg.modAmmo500 ? L"1" : L"");
     plan.env.emplace_back(L"PS2_FAST_RELOAD", cfg.modFastReload ? L"1" : L"");
     plan.env.emplace_back(L"PS2_SLOW_GAGE_DRAIN", cfg.modSlowGageDrain ? L"1" : L"");
     plan.env.emplace_back(L"PS2_FAST_GAGE_FILL", cfg.modFastGageFill ? L"1" : L"");

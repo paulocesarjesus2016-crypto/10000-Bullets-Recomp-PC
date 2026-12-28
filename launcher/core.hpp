@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.4.0";
+constexpr const wchar_t* kLauncherVersion = L"0.5.0";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -52,6 +52,7 @@ struct Config {
     // [mods]
     int skillPoints = 5000;              // 0 = sem mod; 1..999999 = pontos de habilidade extras por execucao
     bool modAmmo50 = false;              // PS2_AMMO50=1        : pistolas do Crow com pente 50 (em vez de 14)
+    bool modAmmo500 = false;             // PS2_AMMO500=1       : metralhadoras com pente 500 (em vez de 60) e pistolas da Alice com 80 (em vez de 10)
     bool modFastReload = false;          // PS2_FAST_RELOAD=1   : recarga das armas mais rapida
     bool modSlowGageDrain = false;       // PS2_SLOW_GAGE_DRAIN=1: Gun Gage/stamina demora 4x mais para acabar
     bool modFastGageFill = false;        // PS2_FAST_GAGE_FILL=1 : Gun Gage enche 5x mais rapido em qualquer dificuldade

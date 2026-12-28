@@ -1,3 +1,44 @@
+diff --git a/runtime/include/ps2/card_io.hpp b/runtime/include/ps2/card_io.hpp
+new file mode 100644
+index 0000000..dada8fe
+--- /dev/null
++++ b/runtime/include/ps2/card_io.hpp
+@@ -0,0 +1,35 @@
++#pragma once
++
++// SAVE/LOAD RAPIDO (BulletsRecomp): enquanto o jogo fala com o memory card, o host deixa de esperar o relogio de
++// 50/60 Hz por algumas dezenas de quadros. O jogo gasta ~85 quadros para gravar o cartao (e ~110 para formatar/criar);
++// sem a espera do relogio essa parte passa em ~0,2 s em vez de 1,7 a 2,5 s. O sio2 marca atividade nos comandos de
++// pagina e de setor; o host (window.cpp, pace) consome um quadro por vez e, ao terminar, descarta o som que ficou
++// esperando para nao atrasar o audio. Fora da janela (headless), com PS2_NO_LIMIT ou replay o contador nao e usado.
++#include <atomic>
++#include <cstdint>
++
++namespace ps2::card_io {
++
++inline std::atomic<std::uint32_t> &frames_left() {
++    static std::atomic<std::uint32_t> left{0};
++    return left;
++}
++
++// Quantos quadros o modo rapido continua depois da ultima atividade do cartao (cobre as pausas de ~18 quadros
++// entre os blocos da gravacao e a mensagem de sucesso/verificacao que vem em seguida).
++inline constexpr std::uint32_t kHoldFrames = 110;
++
++inline void note_activity() {
++    frames_left().store(kHoldFrames, std::memory_order_relaxed);
++}
++
++// Chamado pelo host uma vez por quadro (em pace()): devolve true enquanto o quadro deve passar sem espera.
++inline bool take_fast_frame() {
++    std::uint32_t left = frames_left().load(std::memory_order_relaxed);
++    while (left > 0) {
++        if (frames_left().compare_exchange_weak(left, left - 1, std::memory_order_relaxed)) return true;
++    }
++    return false;
++}
++
++}  // namespace ps2::card_io
 diff --git a/runtime/src/disc.cpp b/runtime/src/disc.cpp
 index 2ba8047..62060f8 100644
 --- a/runtime/src/disc.cpp
@@ -82,8 +123,52 @@ index 2ba8047..62060f8 100644
      // A game on a two-layer disc reads the second layer with the same sector numbers, which simply continue: the layer
      // boundary is not a gap in the image. Say so once, and say it when a read comes back short (the rest is filled with
      // zeros, which would otherwise go unnoticed). PS2_TRACE_DISC=1 prints every read in layer 1 and past the 4 GiB line.
+diff --git a/runtime/src/iop/sio2.cpp b/runtime/src/iop/sio2.cpp
+index 0a0e4d6..b553381 100644
+--- a/runtime/src/iop/sio2.cpp
++++ b/runtime/src/iop/sio2.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "hw.hpp"
+ #include "iop.hpp"
++#include "ps2/card_io.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/snapshot.hpp"
+ #include "ps2/system.hpp"
+@@ -651,6 +652,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
+         if (!snapshot::speculating()) {
+             if (cmd == 0x22) ++c.writes;
+             if (cmd == 0x23) ++c.reads;
++            ps2::card_io::note_activity();   // SAVE/LOAD RAPIDO (ps2/card_io.hpp): o host avanca os quadros do cartao sem esperar o relogio
+         }
+         ack(2);
+         break;
+@@ -683,6 +685,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
+         if (!snapshot::speculating()) {
+             c.dirty = true;
+             c.quiet = 0;
++            ps2::card_io::note_activity();   // SAVE/LOAD RAPIDO (ps2/card_io.hpp)
+         }
+         // the answer is 2B, the terminator, the filler, and the terminator again as the last byte (ps2tek; mcman only looks at the last)
+         ack(2);
+@@ -692,6 +695,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
+         break;
+     }
+     case 0x43: {
++        if (!snapshot::speculating()) ps2::card_io::note_activity();   // SAVE/LOAD RAPIDO (ps2/card_io.hpp)
+         const std::size_t len = in.size() > 2 ? in[2] : 0;
+         std::uint8_t sum = 0;
+         put(2, 0x2B);
+@@ -712,6 +716,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
+             ++c.erases;
+             c.dirty = true;
+             c.quiet = 0;
++            ps2::card_io::note_activity();   // SAVE/LOAD RAPIDO (ps2/card_io.hpp)
+         }
+         ack(2);
+         break;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..7c90712 100644
+index c79a457..b153048 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -52,6 +52,7 @@
@@ -94,7 +179,7 @@ index c79a457..7c90712 100644
  #include <stdexcept>
  #ifndef __EMSCRIPTEN__
  #include <condition_variable>
-@@ -353,6 +354,298 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -353,6 +354,319 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -140,6 +225,7 @@ index c79a457..7c90712 100644
 +//   +0x577 estado da acao da arma (0 = livre, 1..4 = disparo em andamento, tabela 0x701B50),
 +//   +0x578 progresso do disparo (0 ate o limiar de +0x579, 0x10 normalmente) e +0x574 arma atual.
 +// PS2_AMMO50=1      : pistolas do Crow (pente 14) passam a ter pente 50.
++// PS2_AMMO500=1     : metralhadoras (pente 60) passam a ter pente 500 e as pistolas da Alice (pente 10) passam a ter 80.
 +// PS2_FAST_RELOAD=1 : recarga mais rapida (acelera o timer enquanto o pente esta vazio).
 +// PS2_SLOW_GAGE_DRAIN=1 : Gun Gage perde so 25% do valor a cada gasto (drena 4x mais devagar).
 +// PS2_FAST_GAGE_FILL=1  : recarga automatica do Gun Gage 5x mais rapida (em qualquer dificuldade).
@@ -153,6 +239,7 @@ index c79a457..7c90712 100644
 +
 +void apply_game_mods() {
 +    static const bool ammo50 = env_flag("PS2_AMMO50");
++    static const bool ammo500 = env_flag("PS2_AMMO500");
 +    static const bool fast_reload = env_flag("PS2_FAST_RELOAD");
 +    static const bool slow_gage = env_flag("PS2_SLOW_GAGE_DRAIN");
 +    static const bool fast_gage = env_flag("PS2_FAST_GAGE_FILL");
@@ -250,8 +337,9 @@ index c79a457..7c90712 100644
 +    }
 +
 +    static const bool fixed_aim = env_flag("PS2_FIXED_AIM");
-+    if (!ammo50 && !fast_reload && !fast_shoot && !fixed_aim) return;
-+    static bool logged_ammo = false, logged_reload = false, logged_shoot = false;
++    if (!ammo50 && !ammo500 && !fast_reload && !fast_shoot && !fixed_aim) return;
++    static bool logged_ammo50 = false, logged_ammo80 = false, logged_ammo500 = false;
++    static bool logged_reload = false, logged_shoot = false;
 +    const std::uint32_t mgr = ld32(0x802810u);
 +    if (mgr < 0x100000u || mgr >= 0x01FFF000u) return;   // fora do jogo / boot
 +    if (fixed_aim) {
@@ -333,12 +421,30 @@ index c79a457..7c90712 100644
 +            }
 +        }
 +    }
-+    if (ammo50) {
-+        if (ld32(mgr + 0x570u) == 14u) {
++    if (ammo50 || ammo500) {
++        // Capacidade do pente (+0x570) definida por 0x385b60 conforme o personagem (ID em 0x7DA392):
++        // Crow (0) = 14, Dragon (1) = 0, Alice (2) = 10, Volis (3) e Black Alis (4) = 60.
++        // PS2_AMMO50: 14 -> 50 (pistolas do Crow). PS2_AMMO500: 60 -> 500 (metralhadoras) e 10 -> 80 (pistolas da Alice).
++        const std::uint32_t cap = ld32(mgr + 0x570u);
++        if (ammo50 && cap == 14u) {
 +            st32(mgr + 0x570u, 50u);
-+            if (!logged_ammo) {
-+                logged_ammo = true;
++            if (!logged_ammo50) {
++                logged_ammo50 = true;
 +                std::fprintf(stderr, "[mod] frame %llu: pente 14 -> 50 (PS2_AMMO50)\n", static_cast<unsigned long long>(g_frames));
++            }
++        } else if (ammo500 && cap == 60u) {
++            st32(mgr + 0x570u, 500u);
++            if (!logged_ammo500) {
++                logged_ammo500 = true;
++                std::fprintf(stderr, "[mod] frame %llu: pente 60 -> 500 (PS2_AMMO500, metralhadoras)\n",
++                             static_cast<unsigned long long>(g_frames));
++            }
++        } else if (ammo500 && cap == 10u) {
++            st32(mgr + 0x570u, 80u);
++            if (!logged_ammo80) {
++                logged_ammo80 = true;
++                std::fprintf(stderr, "[mod] frame %llu: pente 10 -> 80 (PS2_AMMO500, pistolas da Alice)\n",
++                             static_cast<unsigned long long>(g_frames));
 +            }
 +        }
 +    }
@@ -393,7 +499,7 @@ index c79a457..7c90712 100644
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -374,6 +667,7 @@ void apply_patches(bool boot) {
+@@ -374,6 +688,7 @@ void apply_patches(bool boot) {
              const Patch &p = g_options.wide_patches[i];
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
@@ -401,7 +507,7 @@ index c79a457..7c90712 100644
  }
  
  // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
-@@ -988,6 +1282,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
+@@ -988,6 +1303,54 @@ void note_boot_program(std::span<const std::uint8_t> data) {
      }
  }
  
@@ -456,7 +562,7 @@ index c79a457..7c90712 100644
  }
  
  bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-@@ -1045,7 +1387,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+@@ -1045,7 +1408,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
              }
          }
      }
@@ -468,7 +574,7 @@ index c79a457..7c90712 100644
      return true;
  }
  
-@@ -1774,6 +2119,47 @@ bool parse_press(const std::string &spec, Press &press) {
+@@ -1774,6 +2140,47 @@ bool parse_press(const std::string &spec, Press &press) {
      return true;
  }
  
@@ -516,7 +622,7 @@ index c79a457..7c90712 100644
  bool load_patches(const std::string &path) {
      std::FILE *f = os::open(path, "r");
      if (!f) return false;
-@@ -1783,6 +2169,12 @@ bool load_patches(const std::string &path) {
+@@ -1783,6 +2190,12 @@ bool load_patches(const std::string &path) {
      while (std::fscanf(f, "%u %lx %u %llx", &place, &address, &bytes, &value) == 4)
          g_options.patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
      std::fclose(f);

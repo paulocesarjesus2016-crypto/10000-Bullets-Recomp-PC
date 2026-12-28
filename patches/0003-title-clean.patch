@@ -1,8 +1,16 @@
 diff --git a/host/window.cpp b/host/window.cpp
-index 9aebbd7..17fd810 100644
+index 9aebbd7..0fe177c 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
-@@ -223,6 +223,11 @@ bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (t
+@@ -82,6 +82,7 @@
+ #include "quickmenu.hpp"
+ #include "lobby.hpp"
+ #include "slow_hint.hpp"
++#include "ps2/card_io.hpp"
+ #include "ps2/card_wait.hpp"
+ #include "ps2/crash.hpp"
+ #include "ps2/hitch.hpp"
+@@ -223,6 +224,11 @@ bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (t
  std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
  
  void refresh_title() {
@@ -14,3 +22,24 @@ index 9aebbd7..17fd810 100644
      std::string title = g_speed_title;
      if (!g_notice_text.empty()) title = g_notice_text + "   |   " + title;
      if (!g_game_title.empty()) title = g_game_title + "   |   " + title;
+@@ -2243,6 +2249,20 @@ void wait_until(std::uint64_t target) {
+ 
+ void pace() {
+     if (no_limit()) return;
++    // SAVE/LOAD RAPIDO (ps2/card_io.hpp): enquanto o jogo fala com o memory card (gravar, formatar, verificar o cartao),
++    // os quadros passam sem a espera do relogio de 50/60 Hz. No fim do trecho o som que ficou esperando e descartado para
++    // o audio nao ficar atrasado, e o relogio recomeca do zero (sem tentar recuperar o tempo).
++    static bool card_was_fast = false;
++    if (ps2::card_io::take_fast_frame()) {
++        card_was_fast = true;
++        g_last = 0;
++        return;
++    }
++    if (card_was_fast) {
++        card_was_fast = false;
++        if (g_pipe) g_pipe->flush();
++        g_last = 0;
++    }
+     static bool stuck = false;  // the device took no sound for a second; the clock paces the game until it takes some again
+     if (g_audio && !audio_paced() && !stuck) {
+         g_pipe->frame(audio_seconds());

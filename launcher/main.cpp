@@ -91,7 +91,7 @@ constexpr float kUpdatesX = kRightX + kExtrasW + 10.0f, kUpdatesW = kRightR - kU
 constexpr float kPlayX = kRightX, kPlayY = 636.0f, kPlayW = kRightW, kPlayH = 54.0f; // 636..690
 constexpr float kGearX = kW - 176.0f, kGearW = 44.0f;
 
-// Cartao EXTRAS & PROGRESSO / MODS: grade 4+4 de chips compactos (7 mods de jogo)
+// Cartao EXTRAS & PROGRESSO / MODS: grade 4+4 de chips compactos (8 mods de jogo)
 constexpr float kModX0 = kExtrasX + 14.0f;                    // 430
 constexpr float kModInnerW = kExtrasW - 28.0f;                // 362
 constexpr float kModGap = 6.0f;
@@ -104,7 +104,7 @@ enum Act : int {
     ACT_CLOSE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_GEAR,
     ACT_BROWSE_ISO, ACT_DETECT_ISO,
     ACT_TOGGLE_FAST, ACT_TOGGLE_PC, ACT_TOGGLE_XBOX, ACT_TOGGLE_UNLOCK,
-    ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE, ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE,
+    ACT_MOD_AMMO50, ACT_MOD_AMMO500, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE, ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE,
     ACT_MOD_FAST_SHOOT, ACT_MOD_FIXED_AIM,
     ACT_TOGGLE_WIDE, ACT_TOGGLE_FULL, ACT_TOGGLE_HD,
     ACT_TOGGLE_MUSIC, ACT_TRACK_PREV, ACT_TRACK_NEXT,
@@ -859,7 +859,8 @@ unsigned App::gameStatusColor() const {
 
 std::wstring App::modManagerLabel() const {
     const int active = (cfg_.pcMode ? 1 : 0) + (cfg_.xboxButtons ? 1 : 0) + (cfg_.skillPoints > 0 ? 1 : 0) +
-                       (cfg_.modAmmo50 ? 1 : 0) + (cfg_.modFastReload ? 1 : 0) + (cfg_.modSlowGageDrain ? 1 : 0) +
+                       (cfg_.modAmmo50 ? 1 : 0) + (cfg_.modAmmo500 ? 1 : 0) + (cfg_.modFastReload ? 1 : 0) +
+                       (cfg_.modSlowGageDrain ? 1 : 0) +
                        (cfg_.modFastGageFill ? 1 : 0) + (cfg_.modLowDamage ? 1 : 0) + (cfg_.modFastShoot ? 1 : 0);
     return L"Mod Manager: " + std::to_wstring(active) + (active == 1 ? L" ativo" : L" ativos");
 }
@@ -908,11 +909,11 @@ void App::buildHots(gd::Graphics& g) {
     for (int i = 0; i < 4; ++i)
         add(rowTogActs[i], kOptL + (float)i * (kOptTogW + kOptTileGap), kOptRowTogY, kOptTogW, kOptRowTogH);
 
-    // EXTRAS & PROGRESSO: 7 mods de jogo + musica + atalhos
-    static const int modActs[7] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+    // EXTRAS & PROGRESSO: 8 mods de jogo (2 fileiras de 4) + musica + atalhos
+    static const int modActs[8] = {ACT_MOD_AMMO50, ACT_MOD_AMMO500, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
                                    ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT,
                                    ACT_MOD_FIXED_AIM};
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         const gd::RectF r = modChipRect(i);
         add(modActs[i], r.X, r.Y, r.Width, r.Height);
     }
@@ -1629,18 +1630,18 @@ void App::drawCardExtras(gd::Graphics& g, Painter& p) {
         p.text(tx, 481.5f, *fSmall_, col(kMuted), p.fit(*fSmall_, sub, innerR - tx));
     }
 
-    // Mods de jogo (7 chips): valem ao iniciar o jogo (viram PS2_* no plano de execucao)
+    // Mods de jogo (8 chips, 2 fileiras de 4): valem ao iniciar o jogo (viram PS2_* no plano de execucao)
     p.text(innerL + 1.0f, 503.0f, *fFieldLabel_, col(0x8B97A7), L"MODS DE JOGO (APLICADOS AO INICIAR)");
-    static const wchar_t* const modLabels[7] = {L"MUNIÇÃO 50", L"RECARGA RÁPIDA", L"STAMINA LONGA",
-                                                L"ENCHA RÁPIDO", L"MENOS DANO", L"TIRO RÁPIDO",
-                                                L"MIRA FIXA"};
-    const bool modStates[7] = {cfg_.modAmmo50, cfg_.modFastReload, cfg_.modSlowGageDrain,
+    static const wchar_t* const modLabels[8] = {L"MUNIÇÃO 50", L"MUNIÇÃO 500/80", L"RECARGA RÁPIDA",
+                                                L"STAMINA LONGA", L"ENCHA RÁPIDO", L"MENOS DANO",
+                                                L"TIRO RÁPIDO", L"MIRA FIXA"};
+    const bool modStates[8] = {cfg_.modAmmo50, cfg_.modAmmo500, cfg_.modFastReload, cfg_.modSlowGageDrain,
                                cfg_.modFastGageFill, cfg_.modLowDamage, cfg_.modFastShoot,
                                cfg_.modFixedAim};
-    static const int modActs[7] = {ACT_MOD_AMMO50, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
+    static const int modActs[8] = {ACT_MOD_AMMO50, ACT_MOD_AMMO500, ACT_MOD_FAST_RELOAD, ACT_MOD_SLOW_GAGE,
                                    ACT_MOD_FAST_GAGE, ACT_MOD_LOW_DAMAGE, ACT_MOD_FAST_SHOOT,
                                    ACT_MOD_FIXED_AIM};
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         const gd::RectF r = modChipRect(i);
         drawModChip(g, p, r.X, r.Y, r.Width, r.Height, modLabels[i], modStates[i], modActs[i]);
     }
@@ -1731,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Texturas em pt-BR: tutoriais, HUD, menus do hub, mapa, capítulos e tela de título",
-        L"• Packs de textura: pack\\ptbr (tradução, sempre) + pack\\xbox (botões Xbox em pt-BR)",
-        L"• Sem telas de idioma/vídeo; 7 mods com MIRA FIXA, HD REMASTER e diálogos em pt-BR",
-        L"• Launcher 0.4.0 · patches .pnach aplicados no preparo do port",
+        L"• MUNIÇÃO 500/80 e MUNIÇÃO 50: pentes ampliados com HUD de 3 dígitos (×100 a ×500)",
+        L"• Texturas pt-BR (pack\\ptbr) + botões Xbox (pack\\xbox) e diálogos pt-BR (846 falas)",
+        L"• Sem telas de idioma/vídeo; 8 mods com MIRA FIXA, HD REMASTER e save PC-nativo",
+        L"• Launcher 0.5.0 · patches .pnach aplicados no preparo do port",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
@@ -1926,6 +1927,11 @@ void App::activate(int act) {
             cfg_.modAmmo50 = !cfg_.modAmmo50; onConfigChanged();
             logLine(cfg_.modAmmo50 ? L"Mod Munição 50 ligado: pistolas do Crow com pente 50 (vale ao iniciar o jogo)."
                                    : L"Mod Munição 50 desligado.");
+            break;
+        case ACT_MOD_AMMO500:
+            cfg_.modAmmo500 = !cfg_.modAmmo500; onConfigChanged();
+            logLine(cfg_.modAmmo500 ? L"Mod Munição 500/80 ligado: metralhadoras com 500 balas e pistolas da Alice com 80 (vale ao iniciar o jogo)."
+                                    : L"Mod Munição 500/80 desligado.");
             break;
         case ACT_MOD_FAST_RELOAD:
             cfg_.modFastReload = !cfg_.modFastReload; onConfigChanged();

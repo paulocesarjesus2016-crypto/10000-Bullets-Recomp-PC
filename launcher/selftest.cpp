@@ -225,6 +225,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
     sample.xboxButtons = false;
     sample.skillPoints = 12345;
     sample.modAmmo50 = true;
+    sample.modAmmo500 = true;
     sample.modFastReload = true;
     sample.modSlowGageDrain = true;
     sample.modFastGageFill = true;
@@ -247,7 +248,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                     loaded.muteBackground && loaded.runAhead == 2 && loaded.eeSpeed == 200 && !loaded.hdRemaster &&
                     loaded.videoRate == L"ntsc" && loaded.unlockFps &&
                     !loaded.fastLoad && !loaded.pcMode && !loaded.xboxButtons && loaded.skillPoints == 12345 &&
-                    loaded.modAmmo50 && loaded.modFastReload && loaded.modSlowGageDrain && loaded.modFastGageFill &&
+                    loaded.modAmmo50 && loaded.modAmmo500 && loaded.modFastReload && loaded.modSlowGageDrain && loaded.modFastGageFill &&
                     loaded.modLowDamage && loaded.modFastShoot && loaded.modFixedAim &&
                     !loaded.music && loaded.musicTrack == 4 && !loaded.autoUpdate &&
                     loaded.playSeconds == 4567 && loaded.lastPlayed == 1766800000LL;
@@ -263,7 +264,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
              loaded.runAhead == 0 && loaded.eeSpeed == 100 && !loaded.hdRemaster &&
              loaded.videoRate == L"pal" && !loaded.unlockFps && loaded.name == L"10000bullets" &&
              loaded.fastLoad && loaded.pcMode && loaded.xboxButtons && loaded.skillPoints == 5000 &&
-             !loaded.modAmmo50 && !loaded.modFastReload && !loaded.modSlowGageDrain && !loaded.modFastGageFill &&
+             !loaded.modAmmo50 && !loaded.modAmmo500 && !loaded.modFastReload && !loaded.modSlowGageDrain && !loaded.modFastGageFill &&
              !loaded.modLowDamage && !loaded.modFastShoot && !loaded.modFixedAim &&
              loaded.music && loaded.musicTrack == kDefaultMusicTrack && loaded.autoUpdate &&
              loaded.playSeconds == 0 && loaded.lastPlayed == 0;
@@ -289,7 +290,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
              loaded.look == L"soft" && loaded.sharp2d == L"soft" && loaded.deinterlace == L"off" && loaded.volume == 60 &&
              loaded.mute && loaded.runAhead == 1;
         ok = ok && loaded.fastLoad && loaded.pcMode && loaded.xboxButtons && loaded.skillPoints == 5000 &&
-             !loaded.modAmmo50 && !loaded.modFastReload && !loaded.modSlowGageDrain && !loaded.modFastGageFill &&
+             !loaded.modAmmo50 && !loaded.modAmmo500 && !loaded.modFastReload && !loaded.modSlowGageDrain && !loaded.modFastGageFill &&
              !loaded.modLowDamage && !loaded.modFastShoot && !loaded.modFixedAim &&
              loaded.music && loaded.musicTrack == kDefaultMusicTrack && loaded.autoUpdate;
         r.check(ok, L"config-legado", L"launcher.ini 0.1.0 mantém [video]/[audio] e recebe os padrões novos (música ligada, faixa 3 = Junk! Junk! Junk!)", L"leitura do formato antigo inesperada");
@@ -446,6 +447,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && envValue(p1, L"PS2_TITLE_CLEAN", f) == L"1" && f;
         ok = ok && envValue(p1, L"PS2_SKILL_POINTS", f) == L"5000" && f; // não depende do mempatch
         ok = ok && envValue(p1, L"PS2_AMMO50", f) == L"" && f;
+        ok = ok && envValue(p1, L"PS2_AMMO500", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_FAST_RELOAD", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_SLOW_GAGE_DRAIN", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_FAST_GAGE_FILL", f) == L"" && f;
@@ -503,6 +505,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         enabled.xboxButtons = true;
         enabled.skillPoints = 7000;
         enabled.modAmmo50 = true;
+        enabled.modAmmo500 = true;
         enabled.modFastReload = true;
         enabled.modSlowGageDrain = true;
         enabled.modFastGageFill = true;
@@ -518,6 +521,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                        envValue(pSkill, L"PS2_TEX_PACK", f) == tmpPaths.texpackDir && f &&
                        envValue(pSkill, L"PS2_SKILL_POINTS", f) == L"7000" && f &&
                        envValue(pSkill, L"PS2_AMMO50", f) == L"1" && f &&
+                       envValue(pSkill, L"PS2_AMMO500", f) == L"1" && f &&
                        envValue(pSkill, L"PS2_FAST_RELOAD", f) == L"1" && f &&
                        envValue(pSkill, L"PS2_SLOW_GAGE_DRAIN", f) == L"1" && f &&
                        envValue(pSkill, L"PS2_FAST_GAGE_FILL", f) == L"1" && f &&
@@ -548,7 +552,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         LaunchPlan p3 = buildLaunchPlan(paths, minimal, iso, true);
         bool ok3 = !p3.ok && contains(p3.error, L"Runner");
         r.check(ok && ok2 && okSkill && okMem && okNoPatches && ok3, L"launch-plan",
-                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 7 mods de jogo, HD REMASTER), --patches e erro de runner ausente ok",
+                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 8 mods de jogo, HD REMASTER), --patches e erro de runner ausente ok",
                 L"plano de execução inesperado (p1=" + std::to_wstring(ok) + L" p2=" + std::to_wstring(ok2) + L" skill=" +
                     std::to_wstring(okSkill) + L" mempatch=" + std::to_wstring(okMem) + L" patches=" + std::to_wstring(okNoPatches) +
                     L" check=" + std::to_wstring(ok3) + L")");
