@@ -1,0 +1,158 @@
+diff --git a/host/window.cpp b/host/window.cpp
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -10,6 +10,8 @@
+ #include <windows.h>
+ #include <psapi.h>
+ #include <shellapi.h>
++#include <hidsdi.h>
++#include <setupapi.h>
+ #endif
+ #include <SDL.h>
+ #include <SDL_syswm.h>
+@@ -2714,11 +2716,145 @@ void while_window_answers(const std::function<void()> &work) {
+     helper.join();
+ }
+ 
++#ifdef _WIN32
++// A HID device whose driver stops answering (seen with a wired Xbox 360 pad: the device opens and then
++// every HID request stays pending) hangs SDL's joystick start-up before the window exists: HIDAPI,
++// DirectInput and RawInput each open every present HID device. Probe the present HID interfaces with a
++// timeout first; when one does not answer, start with those three drivers off this run, so XInput/WGI
++// still brings the pads up. PS2_PAD_SAFE=1 forces that mode, PS2_PAD_SAFE=0 skips the probe. The probe
++// borrows hid.dll and setupapi.dll through GetProcAddress, so the build needs no extra link libraries.
++namespace {
++struct HidProbeJob {
++    std::wstring path;
++    std::atomic<bool> done{false};
++};
++struct HidProbeApi {
++    HMODULE setupapi = nullptr, hid = nullptr;
++    HDEVINFO(WINAPI *get_class_devs)(const GUID *, PCWSTR, HWND, DWORD) = nullptr;
++    BOOL(WINAPI *enum_interfaces)(HDEVINFO, PSP_DEVINFO_DATA, const GUID *, DWORD, PSP_DEVICE_INTERFACE_DATA) = nullptr;
++    BOOL(WINAPI *get_detail)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA, PSP_DEVICE_INTERFACE_DETAIL_DATA_W, DWORD, PDWORD, PSP_DEVINFO_DATA) = nullptr;
++    BOOL(WINAPI *destroy_list)(HDEVINFO) = nullptr;
++    void(WINAPI *get_guid)(LPGUID) = nullptr;
++    BOOLEAN(WINAPI *get_attributes)(HANDLE, PHIDD_ATTRIBUTES) = nullptr;
++    BOOLEAN(WINAPI *get_preparsed)(HANDLE, PHIDP_PREPARSED_DATA *) = nullptr;
++    BOOLEAN(WINAPI *free_preparsed)(PHIDP_PREPARSED_DATA) = nullptr;
++    BOOLEAN(WINAPI *get_manufacturer)(HANDLE, PVOID, ULONG) = nullptr;
++    BOOLEAN(WINAPI *get_product)(HANDLE, PVOID, ULONG) = nullptr;
++    BOOLEAN(WINAPI *get_serial)(HANDLE, PVOID, ULONG) = nullptr;
++    bool load() {
++        if (setupapi || hid) return setupapi && hid && get_guid;
++        setupapi = LoadLibraryW(L"setupapi.dll");
++        hid = LoadLibraryW(L"hid.dll");
++        if (!setupapi || !hid) return false;
++#define PS2_HIDPROBE_LOAD(lib, field, name) field = reinterpret_cast<decltype(field)>(reinterpret_cast<void *>(GetProcAddress(lib, name)))
++        PS2_HIDPROBE_LOAD(setupapi, get_class_devs, "SetupDiGetClassDevsW");
++        PS2_HIDPROBE_LOAD(setupapi, enum_interfaces, "SetupDiEnumDeviceInterfaces");
++        PS2_HIDPROBE_LOAD(setupapi, get_detail, "SetupDiGetDeviceInterfaceDetailW");
++        PS2_HIDPROBE_LOAD(setupapi, destroy_list, "SetupDiDestroyDeviceInfoList");
++        PS2_HIDPROBE_LOAD(hid, get_guid, "HidD_GetHidGuid");
++        PS2_HIDPROBE_LOAD(hid, get_attributes, "HidD_GetAttributes");
++        PS2_HIDPROBE_LOAD(hid, get_preparsed, "HidD_GetPreparsedData");
++        PS2_HIDPROBE_LOAD(hid, free_preparsed, "HidD_FreePreparsedData");
++        PS2_HIDPROBE_LOAD(hid, get_manufacturer, "HidD_GetManufacturerString");
++        PS2_HIDPROBE_LOAD(hid, get_product, "HidD_GetProductString");
++        PS2_HIDPROBE_LOAD(hid, get_serial, "HidD_GetSerialNumberString");
++#undef PS2_HIDPROBE_LOAD
++        return get_class_devs && enum_interfaces && get_detail && destroy_list && get_guid && get_attributes && get_preparsed && free_preparsed &&
++               get_manufacturer && get_product && get_serial;
++    }
++};
++bool hid_probe_finds_hung_device(std::string *which) {
++    HidProbeApi api;
++    if (!api.load()) return false;
++    GUID guid{};
++    api.get_guid(&guid);
++    HDEVINFO set = api.get_class_devs(&guid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
++    if (set == INVALID_HANDLE_VALUE) return false;
++    std::vector<std::shared_ptr<HidProbeJob>> jobs;
++    for (DWORD index = 0;; ++index) {
++        SP_DEVICE_INTERFACE_DATA ifd{};
++        ifd.cbSize = sizeof(ifd);
++        if (!api.enum_interfaces(set, nullptr, &guid, index, &ifd)) break;
++        DWORD need = 0;
++        api.get_detail(set, &ifd, nullptr, 0, &need, nullptr);
++        if (need < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)) continue;
++        std::vector<unsigned char> buffer(need);
++        auto *detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W *>(buffer.data());
++        detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
++        SP_DEVINFO_DATA info{};
++        info.cbSize = sizeof(info);
++        if (!api.get_detail(set, &ifd, detail, need, nullptr, &info)) continue;
++        auto job = std::make_shared<HidProbeJob>();
++        job->path = detail->DevicePath;
++        jobs.push_back(job);
++    }
++    api.destroy_list(set);
++    for (const auto &job : jobs) {
++        const HidProbeApi call = api;
++        std::thread([job, call] {
++            HANDLE handle = CreateFileW(job->path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
++            if (handle != INVALID_HANDLE_VALUE) {
++                HIDD_ATTRIBUTES attributes{};
++                attributes.Size = sizeof(attributes);
++                if (call.get_attributes(handle, &attributes)) {
++                    PHIDP_PREPARSED_DATA preparsed = nullptr;
++                    if (call.get_preparsed(handle, &preparsed) && preparsed) call.free_preparsed(preparsed);
++                    wchar_t text[256];
++                    call.get_manufacturer(handle, text, sizeof(text));
++                    call.get_product(handle, text, sizeof(text));
++                    call.get_serial(handle, text, sizeof(text));
++                }
++                CloseHandle(handle);
++            }
++            job->done.store(true, std::memory_order_release);
++        }).detach();
++    }
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
++    for (;;) {
++        bool all_done = true;
++        for (const auto &job : jobs)
++            if (!job->done.load(std::memory_order_acquire)) { all_done = false; break; }
++        if (all_done) return false;
++        if (std::chrono::steady_clock::now() >= deadline) break;
++        std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++    for (const auto &job : jobs)
++        if (!job->done.load(std::memory_order_acquire)) {
++            if (which) *which = ps2::os::utf8(std::filesystem::path(job->path));
++            return true;
++        }
++    return false;
++}
++void prepare_pad_startup() {
++    bool safe = false;
++    const std::string forced = ps2::os::env("PS2_PAD_SAFE");
++    if (forced == "1" || forced == "on") {
++        safe = true;
++    } else if (forced != "0" && forced != "off") {
++        std::string hung;
++        if (hid_probe_finds_hung_device(&hung)) {
++            safe = true;
++            std::fprintf(stderr, "[pad] a HID device does not answer (%s); SDL's HIDAPI, DirectInput and RawInput stay off this run (XInput/WGI still works; PS2_PAD_SAFE=0 skips this check)\n",
++                         hung.c_str());
++        }
++    }
++    if (safe) {
++        ps2::os::set_env("SDL_JOYSTICK_HIDAPI", "0");
++        ps2::os::set_env("SDL_DIRECTINPUT_ENABLED", "0");
++        ps2::os::set_env("SDL_JOYSTICK_RAWINPUT", "0");
++    }
++}
++} // namespace
++#endif
++
+ bool open_window(bool fullscreen) {
+     const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG"), no_beep = ps2::os::env("PS2_NO_BEEP");
+     g_beep_on = no_beep.empty() || no_beep == "0";
+     g_pad_log = !pad_log.empty() && pad_log != "0";
+     if (!script.empty()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
++#ifdef _WIN32
++    prepare_pad_startup();
++#endif
+     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
+         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
+         return false;
