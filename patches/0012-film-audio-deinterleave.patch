@@ -1,0 +1,121 @@
+diff --git a/runtime/src/film.cpp b/runtime/src/film.cpp
+--- a/runtime/src/film.cpp
++++ b/runtime/src/film.cpp
+@@ -287,7 +287,9 @@ struct Worker {
+     std::int64_t next_synth_pts = 0;
+     std::uint32_t send_errors = 0, bad_packs = 0;
+ 
+-    // subfluxo de audio: 'SShd' (cabecalho) + 'SSbd' (PCM s16le 48 kHz estereo)
++    // subfluxo de audio: 'SShd' (cabecalho) + 'SSbd' (PCM s16le 48 kHz estereo).
++    // O SSbd NAO e PCM entrelacado amostra a amostra: vem em blocos de `block` bytes (SShd+12, 512 nos 46 filmes) que
++    // alternam os canais (bloco L, bloco R, bloco L, ...; 256 amostras por bloco). Cada bloco e continuacao do canal anterior.
+     int astate = 0;  // 0 = tag+tamanho, 1 = dados SShd, 2 = PCM SSbd, 3 = ignorar
+     std::uint8_t ahdr[8] = {};
+     std::size_t ahdr_got = 0;
+@@ -299,6 +301,12 @@ struct Worker {
+     int prefix_warned = 0;
+     bool shd_logged = false, ssbd_logged = false;
+     std::vector<std::int16_t> pcm_tmp;
++    unsigned pcm_channels = 2;          // canais do SSbd (1 ou 2; 2 = blocos L/R alternados)
++    std::uint32_t pcm_block_bytes = 512;  // tamanho do bloco por canal, em bytes (SShd+12)
++    unsigned pcm_cur_channel = 0;       // canal do proximo bloco a completar
++    std::vector<std::int16_t> pcm_block;   // amostras do bloco atual (canal pcm_cur_channel)
++    std::vector<std::int16_t> pcm_chan[2];  // amostras ja remontadas de cada canal, ainda nao emitidas
++    bool pcm_layout_logged = false;
+ 
+     explicit Worker(Player &pl) : p(pl) {}
+ 
+@@ -362,26 +370,56 @@ struct Worker {
+         return true;
+     }
+ 
+-    bool audio_pcm_bytes(const std::uint8_t *d, std::size_t n) {
++    bool flush_pcm_channels() {
++        const unsigned channels = pcm_channels ? pcm_channels : 2;
++        std::size_t frames = pcm_chan[0].size();
++        if (channels == 2) frames = std::min(frames, pcm_chan[1].size());
++        if (frames == 0) return true;
+         pcm_tmp.clear();
+-        pcm_tmp.reserve(n / 2 + 1);
++        pcm_tmp.reserve(frames * 2);
++        for (std::size_t i = 0; i < frames; ++i) {
++            pcm_tmp.push_back(pcm_chan[0][i]);
++            pcm_tmp.push_back(channels == 2 ? pcm_chan[1][i] : pcm_chan[0][i]);
++        }
++        for (unsigned c = 0; c < channels; ++c)
++            pcm_chan[c].erase(pcm_chan[c].begin(), pcm_chan[c].begin() + static_cast<std::ptrdiff_t>(frames));
++        return push_pcm(pcm_tmp);
++    }
++
++    bool pcm_sample(std::int16_t sample) {
++        const std::size_t block_samples = std::max<std::uint32_t>(1, pcm_block_bytes / 2);
++        pcm_block.push_back(sample);
++        if (pcm_block.size() < block_samples) return true;
++        const unsigned channels = pcm_channels ? pcm_channels : 2;
++        pcm_chan[pcm_cur_channel].insert(pcm_chan[pcm_cur_channel].end(), pcm_block.begin(), pcm_block.end());
++        pcm_block.clear();
++        pcm_cur_channel = (pcm_cur_channel + 1) % channels;
++        return flush_pcm_channels();
++    }
++
++    bool audio_pcm_bytes(const std::uint8_t *d, std::size_t n) {
++        if (!pcm_layout_logged) {
++            pcm_layout_logged = true;
++            logf("audio: SSbd em blocos de %u bytes por canal (%u canal%s, L/R alternados)", pcm_block_bytes, pcm_channels,
++                 pcm_channels == 1 ? "" : "is");
++        }
+         std::size_t i = 0;
+         if (pcm_carry_valid && n > 0) {
+             const std::uint16_t v = static_cast<std::uint16_t>(pcm_carry) | (static_cast<std::uint16_t>(d[0]) << 8);
+-            pcm_tmp.push_back(static_cast<std::int16_t>(v));
+             pcm_carry_valid = false;
+             i = 1;
++            if (!pcm_sample(static_cast<std::int16_t>(v))) return false;
+         }
+         while (i + 1 < n) {
+             const std::uint16_t v = static_cast<std::uint16_t>(d[i]) | (static_cast<std::uint16_t>(d[i + 1]) << 8);
+-            pcm_tmp.push_back(static_cast<std::int16_t>(v));
+             i += 2;
++            if (!pcm_sample(static_cast<std::int16_t>(v))) return false;
+         }
+         if (i < n) {
+             pcm_carry = d[i];
+             pcm_carry_valid = true;
+         }
+-        return push_pcm(pcm_tmp);
++        return true;
+     }
+ 
+     bool audio_feed(const std::uint8_t *d, std::size_t n) {
+@@ -405,14 +443,14 @@ struct Worker {
+                         ssbd_logged = true;
+                         std::lock_guard<std::mutex> lk(p.mu);
+                         p.audio_total_bytes += alen;
+-                        p.duration_samples = p.audio_total_bytes / 4;
++                        p.duration_samples = p.audio_total_bytes / (2u * (pcm_channels ? pcm_channels : 2u));
+                         p.duration_known = true;
+                         logf("audio SSbd: %u bytes (duracao %.3f s a 48 kHz)", alen, p.duration_samples / 48000.0);
+                         check_ready_locked();
+                     } else {
+                         std::lock_guard<std::mutex> lk(p.mu);
+                         p.audio_total_bytes += alen;
+-                        p.duration_samples = p.audio_total_bytes / 4;
++                        p.duration_samples = p.audio_total_bytes / (2u * (pcm_channels ? pcm_channels : 2u));
+                     }
+                     if (alen == 0) astate = 0;
+                 } else {
+@@ -434,6 +472,14 @@ struct Worker {
+                                                    (static_cast<std::uint32_t>(shd[6]) << 16) | (static_cast<std::uint32_t>(shd[7]) << 24);
+                         const std::uint32_t ch = static_cast<std::uint32_t>(shd[8]) | (static_cast<std::uint32_t>(shd[9]) << 8) |
+                                                  (static_cast<std::uint32_t>(shd[10]) << 16) | (static_cast<std::uint32_t>(shd[11]) << 24);
++                        const std::uint32_t block = static_cast<std::uint32_t>(shd[12]) | (static_cast<std::uint32_t>(shd[13]) << 8) |
++                                                    (static_cast<std::uint32_t>(shd[14]) << 16) | (static_cast<std::uint32_t>(shd[15]) << 24);
++                        pcm_channels = ch == 1 ? 1 : 2;
++                        if (block >= 2 && block <= (1u << 20) && (block & 1u) == 0) pcm_block_bytes = block;
++                        pcm_block.clear();
++                        pcm_chan[0].clear();
++                        pcm_chan[1].clear();
++                        pcm_cur_channel = 0;
+                         if (!shd_logged) {
+                             shd_logged = true;
+                             std::lock_guard<std::mutex> lk(p.mu);

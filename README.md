@@ -4,12 +4,13 @@ Port nativo para Windows do jogo **10.000 Bullets** (PlayStation 2, disco PAL **
 
 O projeto **não inclui nem redistribui o jogo**: o runner nativo (`ps2run.exe`) é gerado na sua máquina a partir da sua ISO, usando o backend de recompilação estática [ps2nr — exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) (GPL-3.0, commit fixado `8e7b63b14a41a3b0996bb54e551362510e2cef4e`) com patches próprios em `patches/` (aplicados automaticamente pelo setup/build).
 
-> **Status: versão 0.8.0 (sem beta)** — **Fase 1 da ROTA A (port nativo)**: os **filmes `.PSS`** agora têm **player nativo** (`patches\0011-film-player.patch` + `patches\bullets-film.pnach`): o vídeo MPEG-2 e o áudio PCM 48 kHz estéreo são decodificados pelo **FFmpeg LGPL compartilhado** (baixado pelo `scripts\setup-ffmpeg.ps1`), o IPU sai do caminho dos filmes e as **legendas dos filmes** (41 blocos, 324 textos do `FILE.BIN`) são desenhadas em **pt-BR** por cima do vídeo, inclusive na janela (renderizadores PCSX2 e SDL/clássico, 4:3 e 16:9). O **ENDING2** inteiro (9.300 quadros, 310,000 s) e o **ENDING1** inteiro (9.600 quadros, 320,000 s) rodam no boot sem travar, e o áudio dos primeiros 2,4369 s do ENDING2 bate bit a bit com a referência; `LG_0`, `OP_0`, `OP_1`, `EV1_4\1_01` e `EV5_8\8_08` também completam. A **Fase 0** (IPU PCSX2 + modelo de ciclos), a correção do HID (`patches\0010-pad-hid-hang.patch`) e a **tradução pt-BR** (846 diálogos, 30 mensagens de save/load, botões Sim/Não, tabelas do STAGE RESULT, 70 texturas `pack\ptbr` + 4 `pack\xbox`, 8 mods, HUD de 3 dígitos, SAVE/LOAD rápido, HD REMASTER e boot sem telas de idioma/vídeo) seguem incluídas. **O que ainda falta:** as Fases 2–5 da ROTA A; veja [Estado verificado](#estado-verificado-080).
+> **Status: versão 0.8.1 (sem beta)** — **correção do áudio dos filmes `.PSS`** (`patches\0012-film-audio-deinterleave.patch`): o PCM `SSbd` dos filmes vem em **blocos de 512 bytes por canal** (256 amostras, campo `bloco` do `SShd`), alternando **um bloco do canal esquerdo e um do direito** — não é PCM entrelaçado amostra a amostra como o player da 0.8.0 lia. O decoder em `runtime/src/film.cpp` agora remonta cada canal e entrega quadros estéreo entrelaçados, corrigindo o som dos filmes; o vídeo MPEG-2, as **legendas pt-BR** (41 blocos, 324 textos), o overlay na janela e o **player nativo com FFmpeg LGPL** da 0.8.0 continuam iguais, assim como a **Fase 0** (IPU PCSX2 + modelo de ciclos), a correção do HID (`patches\0010-pad-hid-hang.patch`) e a **tradução pt-BR** (846 diálogos, 30 mensagens de save/load, botões Sim/Não, tabelas do STAGE RESULT, 70 texturas `pack\ptbr` + 4 `pack\xbox`, 8 mods, HUD de 3 dígitos, SAVE/LOAD rápido, HD REMASTER e boot sem telas de idioma/vídeo). **O que ainda falta:** as Fases 2–5 da ROTA A e a dublagem pt-BR por TTS local; veja [Estado verificado](#estado-verificado-081).
 
 ---
 
 ## Índice
 
+- [Novidades da 0.8.1](#novidades-da-081)
 - [Novidades da 0.8.0](#novidades-da-080)
 - [Novidades da 0.7.0](#novidades-da-070)
 - [Novidades da 0.6.0](#novidades-da-060)
@@ -22,6 +23,7 @@ O projeto **não inclui nem redistribui o jogo**: o runner nativo (`ps2run.exe`)
 - [Novidades da 0.2.2](#novidades-da-022)
 - [Novidades da 0.2.1 (correções)](#novidades-da-021-correções)
 - [Novidades da 0.2.0](#novidades-da-020)
+- [Estado verificado (0.8.1)](#estado-verificado-081)
 - [Estado verificado (0.8.0)](#estado-verificado-080)
 - [Estado verificado (0.7.0)](#estado-verificado-070)
 - [Estado verificado (0.6.0)](#estado-verificado-060)
@@ -42,6 +44,16 @@ O projeto **não inclui nem redistribui o jogo**: o runner nativo (`ps2run.exe`)
 - [Autoteste (selftest)](#autoteste-selftest)
 - [Aviso legal e licenças](#aviso-legal-e-licenças)
 - [Créditos](#créditos)
+
+---
+
+## Novidades da 0.8.1
+
+- **Correção do áudio dos filmes `.PSS`** (`patches\0012-film-audio-deinterleave.patch`) — o áudio `SSbd` não é PCM entrelaçado amostra a amostra: o `SShd` traz `canais = 2` e `bloco = 512` (bytes), e o `SSbd` chega em **blocos de 512 bytes por canal** (256 amostras `int16`), alternando **um bloco do canal esquerdo, um do direito**, com cada bloco continuando o canal anterior. O decoder da 0.8.0 lia cada par consecutivo de `int16` como um quadro L/R, o que partia cada bloco de um canal em dois "canais" defasados e trocava o conteúdo a cada 256 amostras — o som saía picotado/distorcido. O `Worker` em `runtime/src/film.cpp` agora acumula as amostras do bloco corrente (mantendo o `carry` de byte ímpar entre chunks PES), anexa o bloco ao canal da vez, alterna L/R a cada bloco e só então emite os quadros estéreo entrelaçados; `canais` e `bloco` vêm do `SShd` (`+8` e `+12`, com bloco limitado a um valor par entre 2 e 1 MiB) e a duração continua `bytes do SSbd / (2 × canais)`.
+  - **Por que a conferência da 0.8.0 não pegou**: o teste de áudio da 0.8.0 comparou o WAV do ENDING2 (`PS2_DUMP_AUDIO`) com `ending2_audio_ssbd.bin`, extraído com a mesma leitura entrelaçada errada; os dois erravam juntos e os primeiros 2,4369 s "batiam". A conferência nova parte do `SSbd` bruto e da estrutura de blocos descrita acima.
+- **Validação offline (sem abrir o jogo)** — os **46 `.PSS`** da ISO foram varridos: **46/46** têm `SShd` versão 1, **48000 Hz, 2 canais, bloco 512**, e `SSbd` múltiplo de 1024 bytes (dois blocos); o `SShd` mais distante começa em 73.765 bytes (`OP_0.PSS`, cujo cabeçalho não está nos primeiros 64 KiB). O `SSbd` de `LG_0` (1.730.560 bytes = 432.640 quadros = 9,013 s) e o de `ENDING2` (59.520.000 bytes = 14.880.000 quadros = 310,000 s) foram passados por uma simulação do novo algoritmo com quebras arbitrárias de chunk (inclusive ímpares): a saída bate amostra a amostra com o deinterleave direto (blocos pares = L, ímpares = R), sem perda nem duplicação. Nos dados brutos do `LG_0`, o salto médio entre amostras vizinhas é ~3.660–3.725 nos limites dos blocos de 512 bytes contra ~700 dentro do bloco; depois do deinterleave, os limites ficam suaves como o interior (~682 contra ~683 no `LG_0`, ~182 contra ~167 no `ENDING2`).
+- **Patch, build e launcher** — `patches\0012-film-audio-deinterleave.patch` (1 arquivo, 6.475 bytes, 121 linhas, só `runtime/src/film.cpp`) soma-se aos 11 patches da 0.8.0. `scripts\apply-patches.ps1 -Check` reconhece os **12 patches** no backend atual; um clone limpo recebe os 12 e fica igual ao backend nos 31 arquivos dos patches; um backend no estado 0.8.0 (0001..0011 antigos) é resetado e reaplica os 12 com o `0012` por último. `ninja ps2runtime` e `ninja ps2run` recompilaram sem erros: `ps2run.exe` **92.841.472 bytes** (92.840.960 na 0.8.0). Launcher **0.8.1** (`kLauncherVersion`/VERSIONINFO `0.8.1`, changelog novo), `BulletsRecomp.exe` com **4.738.712 bytes** e autoteste **23 de 23 PASS** com a ISO válida.
+- **O que NÃO foi feito nesta rodada** — a pedido do usuário, **o jogo não foi aberto** para esta correção: não houve escuta em janela nem nova execução de filme no runtime; a validação do áudio é a offline acima (dados reais da ISO + simulação fiel do decoder) mais a recompilação do runner. A dublagem pt-BR por TTS local e as Fases 2–5 da ROTA A continuam pendentes.
 
 ---
 
@@ -229,6 +241,25 @@ O projeto **não inclui nem redistribui o jogo**: o runner nativo (`ps2run.exe`)
 - **Autoteste ampliado**: 23 verificações (antes 16), incluindo mempatch PC, pack Xbox, streams VDS/música (com checagem de decodificação limpa: amostras no limite e RMS) e comparação de versões.
 
 ---
+
+## Estado verificado (0.8.1)
+
+Tudo abaixo foi executado nesta máquina em 29/12/2026. **Nesta correção o jogo não foi aberto** (a pedido do usuário): a validação do áudio é offline, sobre os dados reais da ISO e uma simulação fiel do decoder; o runtime e o runner foram recompilados.
+
+| Item | Resultado |
+|---|---|
+| Causa do bug | `SSbd` = blocos de 512 bytes (256 amostras `int16`) alternando L, R, L, R...; o decoder da 0.8.0 lia pares de `int16` como quadros L/R. No `LG_0` bruto, salto médio ~3.660–3.725 nos limites dos blocos contra ~700 dentro do bloco |
+| Formato dos 46 filmes | Varredura dos 46 `.PSS` da ISO (até 4 MiB por arquivo): **46/46** com `SShd` versão 1, 48000 Hz, 2 canais, bloco 512 e `SSbd` múltiplo de 1024 bytes; maior offset de `SShd` = 73.765 bytes (`OP_0.PSS`, 18.424.832 bytes de SSbd = 4.606.208 quadros = 95,963 s) |
+| Decoder novo (simulação) | `SSbd` de `LG_0` (432.640 quadros, 9,013 s) e `ENDING2` (14.880.000 quadros, 310,000 s) com chunks aleatórios (1, 3, 7, 255, 513, 1060, 4073, 8191 bytes): saída idêntica, amostra a amostra, ao deinterleave direto (blocos pares = L, ímpares = R); limites de bloco suaves depois do deinterleave (~682 vs ~683 no `LG_0`, ~182 vs ~167 no `ENDING2`) |
+| Build | `ninja ps2runtime` em `backend\build\runtime-native-2778075151` e `ninja ps2run` em `backend\build\native-10000bullets`: exit 0; `ps2run.exe` **92.841.472 bytes**; as 4 DLLs do FFmpeg copiadas ao lado |
+| Patches | `scripts\apply-patches.ps1 -Check` → **12 patches já aplicados** no backend atual; clone limpo do commit `8e7b63b` recebeu os 12 (`12 patch(es) aplicado(s) agora`) e ficou igual ao backend nos 31 arquivos dos patches (ignorando CRLF); backend no estado 0.8.0 (0001..0011 antigos) foi resetado e reaplicou os 12, com o `0012` por último, ficando igual ao backend |
+| Launcher 0.8.1 | `scripts\build-launcher.ps1` → `BulletsRecomp.exe` **4.738.712 bytes**; `--selftest --config <ini com a ISO>` → **23 passed, 0 failed, 0 skipped** |
+| Release | `dist\BulletsRecomp-0.8.1.zip` (**113 arquivos**) publicado na tag `v0.8.1` com o corpo desta seção |
+
+### O que ainda NÃO foi verificado na 0.8.1
+
+- **Áudio dos filmes em jogo/janela**: não houve nova execução do `ps2run.exe` nesta rodada (o jogo não foi aberto a pedido do usuário); a correção foi validada pelos dados reais dos 46 filmes e pela simulação do decoder, e o runner foi recompilado. A escuta em janela e a conferência do WAV do `PS2_DUMP_AUDIO` contra o `SSbd` deinterleave ficam para a próxima vez que o jogo for aberto.
+- **Dublagem pt-BR e Fases 2–5 da ROTA A**: ainda não iniciadas.
 
 ## Estado verificado (0.8.0)
 
@@ -470,6 +501,7 @@ O build inteiro é feito com o toolchain portátil que o próprio backend baixa 
 | `0009-ee-cycle-model.patch` | Modelo de custo de ciclos do EE (`cycle_cost` em `recomp/r5900.hpp`, `recomp/codegen.cpp`, `runtime/src/interp.cpp`, `runtime/src/ee_tier1.{hpp,cpp}`) para o loop de espera do jogo bater ~525 linhas por imagem | Ritmo do EE/filmes; todas as 373 unidades recompiladas |
 | `0010-pad-hid-hang.patch` | `host/window.cpp`: testa as interfaces HID presentes com timeout antes do `SDL_Init`; se alguma não responde, sobe com HIDAPI/DirectInput/RawInput desligados só naquela execução (`PS2_PAD_SAFE=1` força, `PS2_PAD_SAFE=0` pula) | Correção do travamento em "Jogo em execução" com controle/dispositivo HID pendurado |
 | `0011-film-player.patch` | `runtime/include/ps2/film.hpp`, `runtime/src/film.cpp`, `runtime/src/film_subs.cpp/.hpp` (player nativo de `.PSS` + legendas pt-BR), gateway HLE em `runtime/src/kernel.cpp`, mistura de áudio em `runtime/src/iop/spu2.cpp`, tamanho da janela em `runtime/src/gs/gs.{cpp,hpp}`, overlay/prioridade do menu em `host/window.cpp`, FFmpeg no `CMakeLists.txt` e `.gitignore` | Fase 1: filmes `.PSS` pelo FFmpeg LGPL e legendas pt-BR |
+| `0012-film-audio-deinterleave.patch` | `runtime/src/film.cpp`: o PCM `SSbd` dos filmes é remontado em blocos de 512 bytes por canal (L/R alternados; `canais` e `bloco` vêm do `SShd`) e emitido como quadros estéreo entrelaçados | Correção do áudio dos filmes `.PSS` (0.8.1) |
 
 Além dos patches do backend, os arquivos `patches\*.pnach` são patches de **dados/código do jogo** no formato `.pnach` (PCSX2) aplicados ao ELF extraído antes da tradução:
 
@@ -502,7 +534,7 @@ BulletsRecomp/
 │       └── hero.png           pôster composto 768×1016 (gerado por scripts\make-hero.ps1)
 ├── pack/ptbr/                 70 PNGs próprios da tradução pt-BR das texturas (banners, HUD, menus, mapa, avisos, título, opções, controles, save/load, preparo, pausa, resultado, prompts)
 ├── pack/xbox/                 4 PNGs próprios dos botões Xbox em pt-BR (barras de prompt e molduras "Cancelar")
-├── patches/                   11 patches do backend ps2nr (GPL-3.0) + bullets-pc.pnach, bullets-ptbr.pnach, bullets-film.pnach e bullets-ptbr-disc.bin (dados/código do jogo e tradução pt-BR)
+├── patches/                   12 patches do backend ps2nr (GPL-3.0) + bullets-pc.pnach, bullets-ptbr.pnach, bullets-film.pnach e bullets-ptbr-disc.bin (dados/código do jogo e tradução pt-BR)
 ├── scripts/
 │   ├── setup-backend.ps1      baixa o backend (commit fixado) + toolchain portátil + aplica patches + compila ferramentas
 │   ├── apply-patches.ps1      aplica os patches em patches\ de forma idempotente
@@ -813,6 +845,7 @@ Nos testes, os menus do jogo responderam normalmente a `Espaço`/`Enter` (Cross)
 - **"Git não encontrado"** ao preparar o backend — instale o Git para Windows e reabra o terminal/launcher.
 - **Falha ao aplicar patches** — rode `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\apply-patches.ps1 -Check` para ver qual patch não aplica; normalmente indica que o backend em `backend/` não está no commit `8e7b63b` (apague `backend/` ou rode `scripts\setup-backend.ps1` de novo).
 - **Na 0.2.0-beta, "O termo 'powershell.exe' não é reconhecido" ao preparar o port / "Runner não encontrado" ao jogar** — bug corrigido na **0.2.1** (o `build-game.ps1` chamava `powershell.exe` pelo nome depois de o `env.ps1` do backend limpar o PATH). Baixe o zip da 0.6.0, substitua os arquivos mantendo `backend\` e `saves\`, e use a engrenagem → **Preparar port** de novo; o backend e o toolchain já baixados são reaproveitados.
+- **Atualizando da 0.8.0 para a 0.8.1** — copie o zip novo por cima (mantendo `backend\`, `saves\` e `launcher.ini`) e clique na engrenagem → **Preparar port (compilar da ISO)**: o preparo aplica o `patches\0012-film-audio-deinterleave.patch` (como o 0012 é incremental sobre o `film.cpp` do 0011, o `apply-patches.ps1` restaura os arquivos dos patches ao commit do backend e reaplica os 12), recompila o runtime/runner e o áudio dos filmes passa a sair correto. Até esse preparo o `ps2run.exe` antigo continua com o áudio errado; `launcher.ini`, saves, tradução e legendas continuam os mesmos.
 - **Atualizando da 0.7.0 para a 0.8.0** — copie o zip novo por cima (mantendo `backend\`, `saves\` e `launcher.ini`) e clique na engrenagem → **Preparar port (compilar da ISO)**: o preparo aplica o `patches\0011-film-player.patch` (além do `0010` desta linha), baixa o FFmpeg LGPL shared (~105 MB) para `backend\third_party\ffmpeg` via `scripts\setup-ffmpeg.ps1`, regenera `patched\SLES_534.81` + `patches.txt` com o novo `bullets-film.pnach` (**3.096 patches**) e recompila runtime/runner. O `ps2run.exe` antigo continua sem o player nativo e com os `.PSS` pelo IPU até esse preparo; depois dele os filmes e as legendas pt-BR já funcionam. O `launcher.ini` e os saves continuam os mesmos.
 - **Atualizando da 0.6.0 para a 0.7.0** — copie o zip novo por cima (mantendo `backend\`, `saves\` e `launcher.ini`) e clique na engrenagem → **Preparar port (compilar da ISO)**: o preparo aplica os patches novos (`0007-runtime-fixes.patch`, `0008-ipu-pcsx2.patch` e `0009-ee-cycle-model.patch`) no backend que já está no commit `8e7b63b` e recompila o runtime e as 373 unidades com o modelo de ciclos novo (o `ps2run.exe` antigo continua com o congelamento nos créditos até esse preparo). O download do backend/toolchain já existente é reaproveitado e os estados salvos v14 continuam carregando (viram v15 ao salvar). Não há mudança na tradução pt-BR nem nos packs; os vídeos `.PSS` continuam sem tradução até a Fase 1.
 - **Atualizando da 0.5.0 para a 0.6.0** — copie o zip novo por cima (mantendo `backend\` e `saves\`) e clique na engrenagem → **Preparar port (compilar da ISO)**: o `patches\bullets-ptbr.pnach` cresceu (tabelas do STAGE RESULT, mensagens de habilidade adquirida e "Não" com acento) e o total vai a **3.069 patches**; o pack `pack\ptbr` passou de 22 para **70 PNGs** (o launcher re-sincroniza `saves\texpack` sozinho ao jogar, removendo os antigos). Não é preciso baixar nada além do zip: scripts, pack e pnach novos vão junto.
