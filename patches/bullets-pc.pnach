@@ -20,8 +20,22 @@ patch=1,EE,003693D4,word,00001021
 // --- HUD de municao em 3 digitos (PS2_AMMO500 / 80) ---
 // Desenha ate 3 digitos (centena/dezena/unidade) no contador de municao quando o valor
 // e >= 100; abaixo de 100 mantem o layout original de 2 digitos (identico ao jogo).
-// Rotinas: 0x1519A0 (desenho parado) e 0x152318 (rolagem); cava livre em 0x675C5C..0x675DCF.
+// Rotinas: 0x1519A0 (desenho parado) e 0x152318 (rolagem).
+// ATENCAO: 0x675C10 e uma copia otimizada (tipo strncpy) que OCUPA 0x675C5C..0x675DCF.
+// Ela e substituida por uma copia byte a byte equivalente (0x675C10..0x675C38, mesmo
+// retorno e mesmo preenchimento com zeros), liberando de fato a cava 0x675C5C..0x675DCF.
 // Stubs em 0x675C5C/0x675CA8, UPDATE_DESC em 0x675CF8, tabela de 3 descritores em 0x675D90.
+patch=1,EE,00675C10,word,00801021
+patch=1,EE,00675C14,word,10C00007
+patch=1,EE,00675C18,word,24C6FFFF
+patch=1,EE,00675C1C,word,90A80000
+patch=1,EE,00675C20,word,24A90001
+patch=1,EE,00675C24,word,0128280B
+patch=1,EE,00675C28,word,A0880000
+patch=1,EE,00675C2C,word,14C0FFFA
+patch=1,EE,00675C30,word,24840001
+patch=1,EE,00675C34,word,03E00008
+patch=1,EE,00675C38,word,00000000
 patch=1,EE,001524C0,word,0819D72A
 patch=1,EE,001524C4,word,00000000
 patch=1,EE,001526A8,word,3C020067
