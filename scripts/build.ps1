@@ -55,6 +55,13 @@ if ($Setup -or -not (Test-Path -LiteralPath $portSh) -or -not (Test-Path -Litera
     Write-Host '[build] backend e toolchain ja presentes (use -Setup para reconfigurar).'
 }
 
+# 1b. FFmpeg LGPL compartilhado (player nativo de filmes .PSS; baixa uma vez em backend\third_party\ffmpeg)
+$ffmpegScript = Join-Path $PSScriptRoot 'setup-ffmpeg.ps1'
+if (Test-Path -LiteralPath $ffmpegScript) {
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File $ffmpegScript
+    if ($LASTEXITCODE -ne 0) { throw "setup-ffmpeg.ps1 falhou (exit $LASTEXITCODE)" }
+}
+
 # 2. Jogo (recompilacao + runner nativo)
 if ($SkipGame) {
     Write-Host '[build] jogo: pulado (-SkipGame)'

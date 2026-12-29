@@ -1,0 +1,40 @@
+// BulletsRecomp - 10.000 Bullets (PAL, SLES-53481) - Fase 1: player nativo de filmes .PSS
+//
+// O jogo continua rodando a maquina de estados dos filmes e o OSD, mas as funcoes de
+// abertura/decodificacao/limpeza/desenho do filme viram stubs MIPS que chamam o player
+// nativo (backend/runtime/src/film.cpp) pelo gateway HLE de syscall 0x100..0x104:
+//   li v1, N; syscall; jr ra; nop
+// O gateway fica em kernel::handle_syscall (n >= 0x100 -> ps2::film::hle_syscall).
+//
+//   0x2DE548 (open/init)    -> 0x100  (a0=ctx, a1=path, a2=&desc+4, a3=desc)
+//   0x2DEB48 (step/quadro)  -> 0x101  (a0=ctx; 0 = tocando, != 0 = terminou)
+//   0x2DE938 (cleanup)      -> 0x102  (a0=ctx; fecha e limpa)
+//   0x2DC380 (OSD/legendas) -> 0x104  (no-op; o player desenha as legendas pt-BR)
+//
+// Mantem no jogo: 0x2DE460 (start), 0x2DE4C8 (skip), 0x2DE508/0x2DE518 (consultas),
+// 0x2DBD88/0x2DBF88 (carga do OSD), 0x2DD248, 0x2DD378 (maquina de estados) e 0x2E00B8.
+// Aplicado ao ELF antes da traducao (port.sh --pnach) e em tempo de execucao (patches.txt).
+
+// open(ctx, path, ...)
+patch=1,EE,002DE548,word,24030100
+patch=1,EE,002DE54C,word,0000000C
+patch=1,EE,002DE550,word,03E00008
+patch=1,EE,002DE554,word,00000000
+
+// step(ctx)
+patch=1,EE,002DEB48,word,24030101
+patch=1,EE,002DEB4C,word,0000000C
+patch=1,EE,002DEB50,word,03E00008
+patch=1,EE,002DEB54,word,00000000
+
+// close(ctx, reason)
+patch=1,EE,002DE938,word,24030102
+patch=1,EE,002DE93C,word,0000000C
+patch=1,EE,002DE940,word,03E00008
+patch=1,EE,002DE944,word,00000000
+
+// OSD / legendas (no-op)
+patch=1,EE,002DC380,word,24030104
+patch=1,EE,002DC384,word,0000000C
+patch=1,EE,002DC388,word,03E00008
+patch=1,EE,002DC38C,word,00000000

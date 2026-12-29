@@ -59,6 +59,13 @@ if (Test-Path -LiteralPath $applyScript) {
     if ($LASTEXITCODE -ne 0) { throw "apply-patches.ps1 falhou (exit $LASTEXITCODE)" }
 }
 
+# FFmpeg LGPL compartilhado (libavcodec/libavutil/libswscale): player nativo de filmes .PSS (Fase 1).
+$ffmpegScript = Join-Path $PSScriptRoot 'setup-ffmpeg.ps1'
+if (Test-Path -LiteralPath $ffmpegScript) {
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File $ffmpegScript
+    if ($LASTEXITCODE -ne 0) { throw "setup-ffmpeg.ps1 falhou (exit $LASTEXITCODE)" }
+}
+
 $portable = Join-Path $backend 'tools\portable'
 if (-not (Test-Path (Join-Path $portable 'llvm-mingw\bin\clang++.exe'))) {
     Write-Host '[setup] baixando toolchain portatil (llvm-mingw, cmake, ninja, python, mingit, busybox)...'

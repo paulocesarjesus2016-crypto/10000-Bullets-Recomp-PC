@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Créditos sem travar: IPU PCSX2 + modelo de ciclos do EE (ENDING2 inteiro, 9.300 imagens)",
-        L"• Ritmo dos filmes corrigido (~525 linhas/imagem; antes ~492) e 5 testes de IPU OK",
-        L"• Tradução pt-BR, 8 mods e correções (TIRO RÁPIDO em replay, ENCHA RÁPIDO em save)",
-        L"• Launcher 0.7.0 · Fase 0 do port nativo; vídeos .PSS em pt-BR ficam para a Fase 1",
+        L"• Player nativo de filmes .PSS (FFmpeg LGPL) no lugar do IPU: LG_0, OP_0/1, ENDING1/2 e EV completos",
+        L"• Legendas pt-BR nos filmes (41 blocos, 324 textos) e créditos em vídeo decodificados em 640×448",
+        L"• Overlay do filme na janela (PCSX2 e SDL/clássico, 4:3/16:9, redimensiona, menu F1 tem prioridade)",
+        L"• Launcher 0.8.0 · Fase 1 da ROTA A; Fases 2–5 ficam para as próximas versões",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

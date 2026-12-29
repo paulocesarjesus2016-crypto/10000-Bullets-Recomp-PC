@@ -50,6 +50,13 @@ if (Test-Path -LiteralPath $applyScript) {
     if ($LASTEXITCODE -ne 0) { throw "apply-patches.ps1 falhou (exit $LASTEXITCODE)" }
 }
 
+# FFmpeg LGPL compartilhado (player nativo de filmes .PSS): baixa uma vez em backend\third_party\ffmpeg.
+$ffmpegScript = Join-Path $PSScriptRoot 'setup-ffmpeg.ps1'
+if (Test-Path -LiteralPath $ffmpegScript) {
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File $ffmpegScript
+    if ($LASTEXITCODE -ne 0) { throw "setup-ffmpeg.ps1 falhou (exit $LASTEXITCODE)" }
+}
+
 $logWin = [System.IO.Path]::GetFullPath($LogFile)
 $logParent = Split-Path -Parent $logWin
 if ($logParent -and -not (Test-Path -LiteralPath $logParent)) { New-Item -ItemType Directory -Path $logParent -Force | Out-Null }

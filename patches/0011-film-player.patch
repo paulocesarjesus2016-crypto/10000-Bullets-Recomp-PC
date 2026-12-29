@@ -1,0 +1,2695 @@
+diff --git a/.gitignore b/.gitignore
+index a150837..1e5f0c6 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -78,3 +78,6 @@ __pycache__/
+ 
+ # compiled shaders of PCSX2's renderer (PS2_GS_CACHE)
+ /gs-cache/
++
++# FFmpeg LGPL shared (baixado por scripts/setup-ffmpeg.ps1; nao versionar)
++/third_party/ffmpeg/
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2a7b6c7..1620aaa 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -171,6 +171,8 @@ else()
+         runtime/src/snapshot_pages.cpp
+         runtime/src/snapshot.cpp
+         runtime/src/kernel.cpp
++        runtime/src/film.cpp
++        runtime/src/film_subs.cpp
+         runtime/src/hw.cpp
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
+@@ -235,6 +237,22 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
+ endif()
+ target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
+ 
++# FFmpeg (LGPL shared build, scripts/setup-ffmpeg.ps1): the .PSS film player (runtime/src/film.cpp) decodes MPEG-2 with
++# libavcodec and scales the pictures with libswscale. PS2_FFMPEG_DIR is the prefix holding include/, lib/ and bin/.
++set(PS2_FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg" CACHE PATH "FFmpeg prefix (include, lib, bin) of the .PSS film player")
++if(NOT EXISTS "${PS2_FFMPEG_DIR}/include/libavcodec/avcodec.h")
++    message(FATAL_ERROR "FFmpeg not found in ${PS2_FFMPEG_DIR}: run scripts/setup-ffmpeg.ps1 or set -DPS2_FFMPEG_DIR=<prefix>")
++endif()
++add_library(ps2ffmpeg INTERFACE)
++target_include_directories(ps2ffmpeg INTERFACE "${PS2_FFMPEG_DIR}/include")
++if(WIN32)
++    target_link_libraries(ps2ffmpeg INTERFACE "${PS2_FFMPEG_DIR}/lib/libavcodec.dll.a" "${PS2_FFMPEG_DIR}/lib/libavutil.dll.a"
++                          "${PS2_FFMPEG_DIR}/lib/libswscale.dll.a")
++else()
++    target_link_libraries(ps2ffmpeg INTERFACE "-L${PS2_FFMPEG_DIR}/lib" avcodec avutil swscale)
++endif()
++target_link_libraries(ps2runtime ${PS2_API} ps2ffmpeg)
++
+ if(NOT EMSCRIPTEN)
+     if(PS2_NETPLAY)
+         # Peer-to-peer handshake, lobby discovery, input history and rollback replay; no game or generated code needed.
+@@ -1350,6 +1368,11 @@ if(PS2_GENERATED)
+                     list(APPEND PS2_DLL_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/dxc/${dxc_dll}" $<TARGET_FILE_DIR:ps2run>)
+                 endif()
+             endforeach()
++            # FFmpeg's DLLs for the .PSS film player (libavcodec needs swresample as well as avutil).
++            file(GLOB PS2_FFMPEG_DLLS "${PS2_FFMPEG_DIR}/bin/*.dll")
++            foreach(ffmpeg_dll ${PS2_FFMPEG_DLLS})
++                list(APPEND PS2_DLL_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ffmpeg_dll}" $<TARGET_FILE_DIR:ps2run>)
++            endforeach()
+             # The DLLs go next to ps2run.exe from a target of their own, not from a POST_BUILD step of ps2run: CMake joins post-build
+             # commands into the link command as a nested cmd.exe /C "..." line, and a folder name with & ( or ) in it breaks that
+             # nesting (the unquoted part reaches cmd.exe). A target of its own is one plain command line.
+diff --git a/host/window.cpp b/host/window.cpp
+index 817b0fb..b8f2a9b 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -2,6 +2,7 @@
+ #include "big_stack_thread.hpp"
+ #include "stick_map.hpp"
+ 
++#include "ps2/film.hpp"
+ #include "ps2/system.hpp"
+ 
+ #ifdef _WIN32
+@@ -1166,10 +1167,7 @@ void keep_scale(int scale) {
+ }
+ 
+ // The panel to the one who draws the window, nullptr: none.
+-void show_panel(const quickmenu::Picture *p) {
+-    const std::uint32_t *rgba = p ? p->rgba.data() : nullptr;
+-    const std::uint32_t w = p ? static_cast<std::uint32_t>(p->width) : 0, h = p ? static_cast<std::uint32_t>(p->height) : 0;
+-    const std::uint32_t x = p ? static_cast<std::uint32_t>(p->x) : 0, y = p ? static_cast<std::uint32_t>(p->y) : 0;
++void show_panel_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h, std::uint32_t x, std::uint32_t y) {
+     if (const ps2::gs::Backend *b = ps2::gs::backend()) {
+         b->overlay(rgba, w, h, x, y);
+         return;
+@@ -1179,12 +1177,72 @@ void show_panel(const quickmenu::Picture *p) {
+ #endif
+ }
+ 
++void show_panel(const quickmenu::Picture *p) {
++    show_panel_pixels(p ? p->rgba.data() : nullptr, p ? static_cast<std::uint32_t>(p->width) : 0, p ? static_cast<std::uint32_t>(p->height) : 0,
++                      p ? static_cast<std::uint32_t>(p->x) : 0, p ? static_cast<std::uint32_t>(p->y) : 0);
++}
++
++// BulletsRecomp: o filme .PSS do player nativo (runtime/src/film.cpp) vira um overlay em pixels da janela; aqui ele e
++// entregue a quem desenha, sempre da thread de desenho. O menu/nota (g_overlay_on) tem prioridade e o filme volta
++// quando eles fecham. No caminho SDL (sem GPU) o overlay e uma textura desenhada por cima do quadro do jogo.
++std::uint64_t g_film_seen = 0;
++bool g_film_active = false;
++std::uint32_t g_film_x = 0, g_film_y = 0, g_film_w = 0, g_film_h = 0;
++SDL_Texture *g_film_texture = nullptr;
++int g_film_texture_w = 0, g_film_texture_h = 0;
++
++void draw_film_sdl() {
++    if (g_overlay_on || !g_film_active || !g_film_texture || !g_renderer) return;
++    int lw = 0, lh = 0;
++    SDL_RenderGetLogicalSize(g_renderer, &lw, &lh);
++    SDL_RenderSetLogicalSize(g_renderer, 0, 0);
++    const SDL_Rect place{static_cast<int>(g_film_x), static_cast<int>(g_film_y), static_cast<int>(g_film_w), static_cast<int>(g_film_h)};
++    SDL_RenderCopy(g_renderer, g_film_texture, nullptr, &place);
++    if (lw && lh) SDL_RenderSetLogicalSize(g_renderer, lw, lh);
++}
++
++void apply_film_overlay() {
++    if (g_overlay_on) return;
++    ps2::film::Overlay ov;
++    if (!ps2::film::overlay_fetch(g_film_seen, ov)) return;
++    const bool on = !ov.rgba.empty() && ov.width && ov.height;
++    if (!on) {
++        if (g_film_active) {
++            if (g_gpu_present) show_panel_pixels(nullptr, 0, 0, 0, 0);
++            g_film_active = false;
++            g_film_x = g_film_y = g_film_w = g_film_h = 0;
++        }
++        return;
++    }
++    if (g_gpu_present) {
++        show_panel_pixels(ov.rgba.data(), ov.width, ov.height, ov.x, ov.y);
++    } else if (g_renderer) {
++        if (!g_film_texture || g_film_texture_w != static_cast<int>(ov.width) || g_film_texture_h != static_cast<int>(ov.height)) {
++            if (g_film_texture) SDL_DestroyTexture(g_film_texture);
++            g_film_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, static_cast<int>(ov.width), static_cast<int>(ov.height));
++            g_film_texture_w = static_cast<int>(ov.width);
++            g_film_texture_h = static_cast<int>(ov.height);
++        }
++        if (g_film_texture) SDL_UpdateTexture(g_film_texture, nullptr, ov.rgba.data(), static_cast<int>(ov.width * 4));
++    }
++    g_film_active = true;
++    g_film_x = ov.x;
++    g_film_y = ov.y;
++    g_film_w = ov.width;
++    g_film_h = ov.height;
++}
++
+ // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
+ void menu_paint(bool show_again = true) {
+     if (show_again) g_menu_redraw = true;
+     g_overlay_on = g_menu.is_open() || !g_note_text.empty();
+     if (!g_overlay_on) {
+-        if (g_gpu_present) show_panel(nullptr);
++        if (g_gpu_present) {
++            show_panel_pixels(nullptr, 0, 0, 0, 0);  // tira o menu/nota e devolve o overlay do filme, se houver
++            g_film_seen = 0;                         // forca buscar o overlay atual do filme
++            g_film_active = false;
++            apply_film_overlay();
++        }
+         return;
+     }
+     int w = 0, h = 0;
+@@ -1283,6 +1341,7 @@ void menu_show_again() {
+     if (!g_renderer || !g_texture) return;
+     SDL_RenderClear(g_renderer);
+     SDL_RenderCopy(g_renderer, g_texture, nullptr, nullptr);
++    draw_film_sdl();
+     draw_menu_sdl();
+     SDL_RenderPresent(g_renderer);
+ }
+@@ -2116,7 +2175,7 @@ void poll() {
+             else if (e.key.keysym.scancode == SDL_SCANCODE_F8) ps2::quick_request(ps2::QuickKey::load);
+             else if (e.key.keysym.scancode == SDL_SCANCODE_F9) ps2::quick_request(ps2::QuickKey::report);
+         }
+-        if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
++        if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+             int w = 0, h = 0;
+             SDL_GetWindowSizeInPixels(g_window, &w, &h);
+             ps2::resize_window(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+@@ -2190,6 +2249,7 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
+     SDL_UpdateTexture(g_texture, nullptr, rgba, static_cast<int>(w * 4));
+     SDL_RenderClear(g_renderer);
+     SDL_RenderCopy(g_renderer, g_texture, nullptr, nullptr);
++    draw_film_sdl();
+     draw_menu_sdl();
+     SDL_RenderPresent(g_renderer);
+ }
+@@ -2373,6 +2433,7 @@ void watch_slow(double seconds, double frames, double card_wait) {
+ }
+ 
+ void show_speed() {
++    apply_film_overlay();  // o filme .PSS (se houver) antes do quadro que vai ser apresentado, em todo modo de execucao
+     static std::uint64_t start = 0, frames = 0;
+     static double cpu_start = 0.0, gpu_start = 0.0, card_start = 0.0;
+     const std::uint64_t now = SDL_GetPerformanceCounter();
+@@ -3141,6 +3202,11 @@ int run_window(const std::function<int()> &emulate) {
+         refresh_title();
+     }
+     if (!g_gpu_present && !create_renderer()) return 1;
++    if (!g_gpu_present) {
++        int w = 0, h = 0;
++        window_pixels(w, h);
++        ps2::resize_window(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));  // o overlay do filme usa o tamanho em pixels
++    }
+     const bool threads = !ps2::g_options.netplay_enabled && !ps2::g_options.run_ahead && !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
+     if (!threads) {
+         ps2::g_options.on_vblank = on_vblank;
+diff --git a/runtime/include/ps2/film.hpp b/runtime/include/ps2/film.hpp
+new file mode 100644
+index 0000000..487ddbe
+--- /dev/null
++++ b/runtime/include/ps2/film.hpp
+@@ -0,0 +1,50 @@
++#pragma once
++
++// Player nativo de filmes .PSS do 10.000 Bullets (BulletsRecomp, Fase 1).
++//
++// O jogo continua rodando a maquina de estados original (movie_task.cpp) e o OSD, mas as
++// funcoes pesadas de decodificacao/reproducao (open, step, close, contador de quadros e
++// desenho de legendas) foram substituidas por stubs MIPS que chamam este modulo pelo
++// gateway de syscall 0x100..0x104 (patches/0011-film-player.patch + patches/bullets-film.pnach + handle_syscall).
++//
++// O .PSS e lido pela thread de emulacao (disc::find/disc::read, com os patches de disco
++// aplicados) para um buffer circular; uma thread trabalhadora demuxa os packs de 16 KiB,
++// decodifica MPEG-2 com o FFmpeg (LGPL) e entrega quadros RGBA 640x448 e PCM 48 kHz
++// estereo. O audio e somado na saida do SPU2 e serve de relogio do filme; a imagem e as
++// legendas em pt-BR sao compostas em 640x448 e entregues como overlay da janela.
++
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++namespace ps2::film {
++
++// Gateway HLE chamado por kernel::handle_syscall quando $v1 >= 0x100:
++//   0x100 open(ctx, path, ...)  -> inicia o filme (retorno ignorado pelo jogo)
++//   0x101 step(ctx)             -> 0 enquanto toca; != 0 quando terminou
++//   0x102 close(ctx, motivo)    -> encerra e limpa
++//   0x103 frame(ctx)            -> indice (base 0) do quadro exibido
++//   0x104 osd(...)              -> no-op (as legendas sao desenhadas pelo proprio player)
++// Devolve true quando o numero pertence ao player e escreve o resultado em `result` (v0).
++bool hle_syscall(std::uint32_t n, std::uint32_t a0, std::uint32_t a1, std::uint32_t a2, std::uint32_t a3, std::int64_t &result);
++
++// Chamado por spu2.cpp a cada lote de `frames` quadros de 48 kHz (estereo s16 entrelacado):
++// soma o PCM do filme em `out` (saturado) e avanca o relogio do filme em `frames`.
++void audio_mix(std::int16_t *out, std::size_t frames);
++
++// Overlay do filme para a thread de desenho (host/window.cpp): pixels RGBA
++// (0xAABBGGRR / bytes R,G,B,A) ja escalados para o retangulo 4:3 ou 16:9 da janela.
++struct Overlay {
++    std::vector<std::uint32_t> rgba;  // vazio: nenhum overlay de filme
++    std::uint32_t width = 0, height = 0, x = 0, y = 0;
++    std::uint64_t epoch = 0;
++};
++
++// Devolve true quando o overlay mudou desde `seen`; atualiza `seen` e copia os pixels.
++// So deve ser chamado pela thread de desenho (ou pela thread unica).
++bool overlay_fetch(std::uint64_t &seen, Overlay &out);
++
++// True enquanto um filme esta aberto (diagnostico/testes).
++bool playing();
++
++}  // namespace ps2::film
+diff --git a/runtime/src/film.cpp b/runtime/src/film.cpp
+new file mode 100644
+index 0000000..c584775
+--- /dev/null
++++ b/runtime/src/film.cpp
+@@ -0,0 +1,1371 @@
++// Player nativo de filmes .PSS (MPEG-2 + PCM 48 kHz estereo) do BulletsRecomp.
++// Ver runtime/include/ps2/film.hpp para o contrato com o resto do runtime.
++
++#include "ps2/film.hpp"
++
++#include "film_subs.hpp"
++#include "gs/gs.hpp"
++#include "ps2/disc.hpp"
++#include "ps2/memory.hpp"
++#include "ps2/os.hpp"
++#include "ps2/system.hpp"
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <condition_variable>
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <filesystem>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
++
++#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
++#define PS2_FILM_GDI 1
++#endif
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavutil/avutil.h>
++#include <libavutil/error.h>
++#include <libavutil/frame.h>
++#include <libavutil/pixdesc.h>
++#include <libavutil/pixfmt.h>
++#include <libswscale/swscale.h>
++}
++
++#ifdef PS2_FILM_GDI
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
++
++namespace ps2::film {
++namespace {
++
++constexpr int kCanvasW = 640;
++constexpr int kCanvasH = 448;
++constexpr std::size_t kRingCap = 2u << 20;                // 2 MiB de bytes do .PSS (packs de 16 KiB)
++constexpr std::size_t kPackSize = 16384;
++constexpr std::size_t kPumpChunk = 64 * 1024;             // leitura por vez no pump do disco
++constexpr std::size_t kMaxFrames = 16;                    // ~0,5 s de video decodificado
++constexpr std::size_t kMaxAudioSamples = 48000u * 2u * 2u;  // 2 s de PCM estereo s16 (amostras int16)
++constexpr std::uint64_t kInitialAudioFrames = 4800;       // 0,1 s de audio antes de comecar
++
++// As 46 entradas da tabela de filmes do jogo (RAM 0x800ED0; ordem = indice do filme).
++const char *const kMoviePaths[46] = {
++    "cdrom0:\\MOVIE\\OP_0.PSS;1",
++    "cdrom0:\\MOVIE\\OP_1.PSS;1",
++    "cdrom0:\\MOVIE\\LG_0.PSS;1",
++    "cdrom0:\\MOVIE\\ENDING1.PSS;1",
++    "cdrom0:\\MOVIE\\ENDING2.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\1_01.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\1_03.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\1_09.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\1_10.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\1_11.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\1_14.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\1_15.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\2_02.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\2_03.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\2_08.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\2_09.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\3_03.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\3_04.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\3_05.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\3_06.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\3_08.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\3_09.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\4_03.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\4_05.PSS;1",
++    "cdrom0:\\MOVIE\\EV1_4\\4_08.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\5_01.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\5_03.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\5_04.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\5_06.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\5_07.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\6_02.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\6_07.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_01.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_02.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_06A.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_06B.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_07.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_08.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_09.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_10.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_11_01.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_11_02.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\7_11_02V.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\8_02.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\8_03.PSS;1",
++    "cdrom0:\\MOVIE\\EV5_8\\8_08.PSS;1",
++};
++
++void logf(const char *fmt, ...) {
++    std::fprintf(stderr, "[film] ");
++    va_list ap;
++    va_start(ap, fmt);
++    std::vfprintf(stderr, fmt, ap);
++    va_end(ap);
++    std::fputc('\n', stderr);
++}
++
++struct Frame {
++    std::uint64_t index = 0;           // ordem de apresentacao (0 = primeiro quadro)
++    std::int64_t rel_pts = 0;          // em ticks de 90 kHz, relativo ao primeiro quadro
++    std::vector<std::uint32_t> rgba;   // kCanvasW x kCanvasH, bytes R,G,B,A
++};
++
++struct SubCache {
++    const char *text = nullptr;
++    int x = 0, y = 0;
++    bool active = false;
++    std::vector<std::uint32_t> layer;  // kCanvasW x kCanvasH, RGBA reto (alfa 0 fora do texto)
++};
++
++struct Player {
++    std::mutex mu;
++    std::condition_variable cv;
++    std::thread thread;
++
++    // Estado compartilhado (protegido por mu)
++    bool active = false;
++    bool started = false;
++    bool stop = false;
++    bool eof = false;       // o worker chegou ao fim do arquivo
++    bool failed = false;
++    std::string fail_msg;
++    bool finished = false;
++    bool ready = false;     // 1o quadro + 0,1 s de audio prontos
++    bool duration_known = false;
++    std::uint32_t ctx = 0;
++    int movie_index = -1;
++    std::uint64_t total_packs = 0;
++
++    // Leitura do disco (thread de emulacao) -> buffer circular de bytes (worker le)
++    std::uint32_t sector = 0, total_sectors = 0, pumped_sectors = 0;
++    bool in_eof = false;
++    std::vector<std::uint8_t> ring;  // kRingCap
++    std::size_t ring_rd = 0, ring_wr = 0, ring_size = 0;
++    std::vector<std::uint8_t> pump_tmp;
++
++    // Video decodificado
++    std::deque<Frame> frames;
++
++    // Audio PCM (int16 estereo entrelacado, 48 kHz)
++    std::vector<std::int16_t> aud;
++    std::size_t aud_head = 0;
++    std::uint32_t audio_rate = 48000;
++    std::uint64_t audio_total_bytes = 0;
++    std::uint64_t duration_samples = 0;
++    std::uint32_t underruns = 0;
++
++    // Relogio (avancado em audio_mix; lido em film_step)
++    std::uint64_t clock_samples = 0;
++
++    // Estado so da thread de emulacao (sem lock)
++    std::uint64_t display_index = 0;
++    std::vector<std::uint32_t> cur_rgba;
++    bool have_current = false;
++    std::vector<std::uint32_t> canvas;
++    SubCache sub;
++    bool composed_once = false;
++    bool have_rect = false;
++    std::uint32_t last_rw = 0, last_rh = 0, last_rx = 0, last_ry = 0;
++    SwsContext *canvas_sws = nullptr;
++    std::uint32_t sws_w = 0, sws_h = 0;
++    std::string dump_dir;
++    std::uint32_t dump_every = 30;
++    bool dump_enabled = false;
++    std::uint64_t last_dump_index = ~0ull;
++};
++
++Player &player() {
++    static Player *p = new Player();  // vazado de proposito: a thread pode estar viva no fim do processo
++    return *p;
++}
++
++struct Pub {
++    std::mutex mu;
++    std::vector<std::uint32_t> rgba;
++    std::uint32_t w = 0, h = 0, x = 0, y = 0;
++    std::uint64_t epoch = 0;
++};
++
++Pub &pub() {
++    static Pub *p = new Pub();
++    return *p;
++}
++
++void publish_overlay(std::vector<std::uint32_t> &&pixels, std::uint32_t w, std::uint32_t h, std::uint32_t x, std::uint32_t y) {
++    Pub &b = pub();
++    std::lock_guard<std::mutex> lk(b.mu);
++    b.rgba = std::move(pixels);
++    b.w = w;
++    b.h = h;
++    b.x = x;
++    b.y = y;
++    ++b.epoch;
++}
++
++void publish_clear() {
++    Pub &b = pub();
++    std::lock_guard<std::mutex> lk(b.mu);
++    b.rgba.clear();
++    b.w = b.h = b.x = b.y = 0;
++    ++b.epoch;
++}
++
++std::string upper_ascii(const std::string &s) {
++    std::string out = s;
++    for (char &c : out)
++        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
++    return out;
++}
++
++std::string base_name(const std::string &path) {
++    std::size_t slash = path.find_last_of("\\/");
++    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
++    const std::size_t semi = name.find(';');
++    if (semi != std::string::npos) name.erase(semi);
++    return upper_ascii(name);
++}
++
++int identify_movie(const disc::Entry &e, const std::string &path) {
++    for (int i = 0; i < 46; ++i) {
++        const auto other = disc::find(kMoviePaths[i]);
++        if (other && !other->directory && other->sector == e.sector && other->size == e.size) return i;
++    }
++    const std::string base = base_name(path);
++    for (int i = 0; i < 46; ++i)
++        if (base_name(kMoviePaths[i]) == base) return i;
++    return -1;
++}
++
++std::string read_guest_string(std::uint32_t addr) {
++    std::string s;
++    if (!addr) return s;
++    for (std::uint32_t i = 0; i < 512; ++i) {
++        const char c = static_cast<char>(ld8(addr + i));
++        if (!c) break;
++        s += c;
++    }
++    return s;
++}
++
++// ---------- worker: demux + decode ----------
++
++struct Worker {
++    Player &p;
++    AVCodecContext *dec = nullptr;
++    AVFrame *frm = nullptr;
++    AVPacket *pkt = nullptr;
++    SwsContext *sws = nullptr;
++    int sws_sw = 0, sws_sh = 0, sws_fmt = -1;
++    std::vector<std::uint8_t> pack;
++
++    // separador de quadros MPEG-2 (corte por start codes 00/B3/B8)
++    std::vector<std::uint8_t> vcur;
++    bool have_pic = false;
++    std::int64_t pic_pts = AV_NOPTS_VALUE;
++    std::int64_t marker_pts = AV_NOPTS_VALUE;
++    std::size_t vscan = 0;
++    std::uint64_t es_bytes = 0;
++    std::uint64_t frames_decoded = 0;
++    std::int64_t base_pts = AV_NOPTS_VALUE;
++    std::int64_t last_rel = -1;
++    std::int64_t next_synth_pts = 0;
++    std::uint32_t send_errors = 0, bad_packs = 0;
++
++    // subfluxo de audio: 'SShd' (cabecalho) + 'SSbd' (PCM s16le 48 kHz estereo)
++    int astate = 0;  // 0 = tag+tamanho, 1 = dados SShd, 2 = PCM SSbd, 3 = ignorar
++    std::uint8_t ahdr[8] = {};
++    std::size_t ahdr_got = 0;
++    std::uint32_t alen = 0, agot = 0;
++    std::uint8_t shd[64] = {};
++    std::size_t shd_got = 0;
++    bool pcm_carry_valid = false;
++    std::uint8_t pcm_carry = 0;
++    int prefix_warned = 0;
++    bool shd_logged = false, ssbd_logged = false;
++    std::vector<std::int16_t> pcm_tmp;
++
++    explicit Worker(Player &pl) : p(pl) {}
++
++    void fail(const char *why) {
++        {
++            std::lock_guard<std::mutex> lk(p.mu);
++            if (!p.failed) {
++                p.failed = true;
++                p.fail_msg = why ? why : "erro";
++            }
++            p.cv.notify_all();
++        }
++        logf("erro: %s", why ? why : "?");
++    }
++
++    bool stopping() {
++        std::lock_guard<std::mutex> lk(p.mu);
++        return p.stop || p.failed;
++    }
++
++    void check_ready_locked() {
++        if (!p.ready && !p.frames.empty() && p.duration_known) {
++            const std::size_t pending = (p.aud.size() - p.aud_head) / 2;
++            // So comeca quando ha reserva de verdade: fila de quadros cheia (~0,5 s) ou pelo menos 1 s de PCM.
++            // Assim o worker nao fica sem margem no inicio e o audio nao da underrun enquanto ele alcanca o ritmo.
++            if (p.frames.size() >= kMaxFrames || pending >= kInitialAudioFrames * 10u || p.eof) p.ready = true;
++        }
++        p.cv.notify_all();
++    }
++
++    std::size_t read_ring(std::uint8_t *dst, std::size_t n) {
++        std::unique_lock<std::mutex> lk(p.mu);
++        p.cv.wait(lk, [&] { return p.stop || p.failed || p.in_eof || p.ring_size >= n; });
++        if (p.stop || p.failed) return 0;
++        const std::size_t got = std::min(n, p.ring_size);
++        std::size_t first = std::min(got, kRingCap - p.ring_rd);
++        std::memcpy(dst, p.ring.data() + p.ring_rd, first);
++        if (got > first) std::memcpy(dst + first, p.ring.data(), got - first);
++        p.ring_rd = (p.ring_rd + got) % kRingCap;
++        p.ring_size -= got;
++        p.cv.notify_all();
++        return got;
++    }
++
++    bool push_frame(Frame &&f) {
++        std::unique_lock<std::mutex> lk(p.mu);
++        p.cv.wait(lk, [&] { return p.stop || p.failed || p.frames.size() < kMaxFrames; });
++        if (p.stop || p.failed) return false;
++        p.frames.push_back(std::move(f));
++        check_ready_locked();
++        return true;
++    }
++
++    bool push_pcm(const std::vector<std::int16_t> &samples) {
++        if (samples.empty()) return true;
++        std::unique_lock<std::mutex> lk(p.mu);
++        p.cv.wait(lk, [&] { return p.stop || p.failed || (p.aud.size() - p.aud_head) + samples.size() <= kMaxAudioSamples; });
++        if (p.stop || p.failed) return false;
++        p.aud.insert(p.aud.end(), samples.begin(), samples.end());
++        check_ready_locked();
++        return true;
++    }
++
++    bool audio_pcm_bytes(const std::uint8_t *d, std::size_t n) {
++        pcm_tmp.clear();
++        pcm_tmp.reserve(n / 2 + 1);
++        std::size_t i = 0;
++        if (pcm_carry_valid && n > 0) {
++            const std::uint16_t v = static_cast<std::uint16_t>(pcm_carry) | (static_cast<std::uint16_t>(d[0]) << 8);
++            pcm_tmp.push_back(static_cast<std::int16_t>(v));
++            pcm_carry_valid = false;
++            i = 1;
++        }
++        while (i + 1 < n) {
++            const std::uint16_t v = static_cast<std::uint16_t>(d[i]) | (static_cast<std::uint16_t>(d[i + 1]) << 8);
++            pcm_tmp.push_back(static_cast<std::int16_t>(v));
++            i += 2;
++        }
++        if (i < n) {
++            pcm_carry = d[i];
++            pcm_carry_valid = true;
++        }
++        return push_pcm(pcm_tmp);
++    }
++
++    bool audio_feed(const std::uint8_t *d, std::size_t n) {
++        std::size_t i = 0;
++        while (i < n) {
++            if (astate == 0) {
++                while (i < n && ahdr_got < 8) ahdr[ahdr_got++] = d[i++];
++                if (ahdr_got < 8) return true;
++                ahdr_got = 0;
++                const std::uint32_t len = static_cast<std::uint32_t>(ahdr[4]) | (static_cast<std::uint32_t>(ahdr[5]) << 8) |
++                                          (static_cast<std::uint32_t>(ahdr[6]) << 16) | (static_cast<std::uint32_t>(ahdr[7]) << 24);
++                agot = 0;
++                if (!std::memcmp(ahdr, "SShd", 4)) {
++                    alen = len;
++                    shd_got = 0;
++                    astate = 1;
++                } else if (!std::memcmp(ahdr, "SSbd", 4)) {
++                    alen = len;
++                    astate = 2;
++                    if (!ssbd_logged) {
++                        ssbd_logged = true;
++                        std::lock_guard<std::mutex> lk(p.mu);
++                        p.audio_total_bytes += alen;
++                        p.duration_samples = p.audio_total_bytes / 4;
++                        p.duration_known = true;
++                        logf("audio SSbd: %u bytes (duracao %.3f s a 48 kHz)", alen, p.duration_samples / 48000.0);
++                        check_ready_locked();
++                    } else {
++                        std::lock_guard<std::mutex> lk(p.mu);
++                        p.audio_total_bytes += alen;
++                        p.duration_samples = p.audio_total_bytes / 4;
++                    }
++                    if (alen == 0) astate = 0;
++                } else {
++                    alen = len;
++                    agot = 0;
++                    astate = 3;
++                    logf("audio: bloco desconhecido %02X %02X %02X %02X (%u bytes), ignorando", ahdr[0], ahdr[1], ahdr[2], ahdr[3], alen);
++                    if (alen == 0) astate = 0;
++                }
++            } else if (astate == 1) {
++                while (i < n && agot < alen) {
++                    if (shd_got < sizeof(shd)) shd[shd_got++] = d[i];
++                    ++agot;
++                    ++i;
++                }
++                if (agot == alen) {
++                    if (shd_got >= 16) {
++                        const std::uint32_t rate = static_cast<std::uint32_t>(shd[4]) | (static_cast<std::uint32_t>(shd[5]) << 8) |
++                                                   (static_cast<std::uint32_t>(shd[6]) << 16) | (static_cast<std::uint32_t>(shd[7]) << 24);
++                        const std::uint32_t ch = static_cast<std::uint32_t>(shd[8]) | (static_cast<std::uint32_t>(shd[9]) << 8) |
++                                                 (static_cast<std::uint32_t>(shd[10]) << 16) | (static_cast<std::uint32_t>(shd[11]) << 24);
++                        if (!shd_logged) {
++                            shd_logged = true;
++                            std::lock_guard<std::mutex> lk(p.mu);
++                            if (rate == 48000 && ch == 2) {
++                                p.audio_rate = rate;
++                            } else {
++                                p.audio_rate = 48000;
++                                logf("audio SShd inesperado: taxa %u canais %u (esperado 48000/2); seguindo a 48 kHz", rate, ch);
++                            }
++                            logf("audio SShd: %u Hz, %u canais, bloco %u", rate, ch,
++                                 static_cast<unsigned>(shd[12] | (shd[13] << 8) | (shd[14] << 16) | (shd[15] << 24)));
++                        }
++                    }
++                    astate = 0;
++                }
++            } else if (astate == 2) {
++                const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(n - i, static_cast<std::uint64_t>(alen) - agot));
++                if (!audio_pcm_bytes(d + i, take)) return false;
++                i += take;
++                agot += static_cast<std::uint32_t>(take);
++                if (agot == alen) astate = 0;
++            } else {  // 3: ignorar `alen` bytes
++                const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(n - i, static_cast<std::uint64_t>(alen) - agot));
++                i += take;
++                agot += static_cast<std::uint32_t>(take);
++                if (agot == alen) astate = 0;
++            }
++        }
++        return true;
++    }
++
++    void drain_frames() {
++        for (;;) {
++            const int r = avcodec_receive_frame(dec, frm);
++            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) break;
++            if (r < 0) {
++                logf("avcodec_receive_frame falhou: %d", r);
++                fail("avcodec_receive_frame");
++                return;
++            }
++            process_frame();
++            av_frame_unref(frm);
++            if (stopping()) return;
++        }
++    }
++
++    void process_frame() {
++        std::int64_t pts = frm->best_effort_timestamp;
++        if (pts == AV_NOPTS_VALUE) pts = frm->pts;
++        if (pts == AV_NOPTS_VALUE) {
++            pts = next_synth_pts;
++            next_synth_pts += 3000;
++        }
++        if (base_pts == AV_NOPTS_VALUE) {
++            base_pts = pts;
++            logf("quadro 0: pts=%lld %dx%d fmt=%s", static_cast<long long>(pts), frm->width, frm->height,
++                 av_get_pix_fmt_name(static_cast<AVPixelFormat>(frm->format)));
++        }
++        const std::int64_t rel = pts - base_pts;
++        if (frames_decoded && rel <= last_rel)
++            logf("aviso: pts fora de ordem no quadro %llu (rel %lld depois de %lld)", static_cast<unsigned long long>(frames_decoded),
++                 static_cast<long long>(rel), static_cast<long long>(last_rel));
++        last_rel = rel;
++        next_synth_pts = pts + 3000;
++
++        AVFrame *src = frm;
++        AVFrame *sw = nullptr;
++        if (frm->hw_frames_ctx || frm->format == AV_PIX_FMT_D3D11) {
++            sw = av_frame_alloc();
++            if (!sw || av_hwframe_transfer_data(sw, frm, 0) < 0) {
++                if (sw) av_frame_free(&sw);
++                fail("av_hwframe_transfer_data");
++                return;
++            }
++            src = sw;
++        }
++        if (!sws || sws_sw != src->width || sws_sh != src->height || sws_fmt != src->format) {
++            if (sws) sws_freeContext(sws);
++            sws = sws_getContext(src->width, src->height, static_cast<AVPixelFormat>(src->format), kCanvasW, kCanvasH, AV_PIX_FMT_RGBA,
++                                 SWS_BILINEAR, nullptr, nullptr, nullptr);
++            sws_sw = src->width;
++            sws_sh = src->height;
++            sws_fmt = src->format;
++            if (!sws) {
++                if (sw) av_frame_free(&sw);
++                fail("sws_getContext");
++                return;
++            }
++            logf("video: %dx%d %s -> %dx%d RGBA", sws_sw, sws_sh, av_get_pix_fmt_name(static_cast<AVPixelFormat>(sws_fmt)), kCanvasW, kCanvasH);
++        }
++        Frame out;
++        out.index = frames_decoded;
++        out.rel_pts = rel;
++        out.rgba.resize(static_cast<std::size_t>(kCanvasW) * kCanvasH);
++        std::uint8_t *dst[4] = {reinterpret_cast<std::uint8_t *>(out.rgba.data()), nullptr, nullptr, nullptr};
++        const int dst_ls[4] = {kCanvasW * 4, 0, 0, 0};
++        sws_scale(sws, src->data, src->linesize, 0, src->height, dst, dst_ls);
++        if (sw) av_frame_free(&sw);
++        if (frames_decoded < 5 || frames_decoded % 300 == 0)
++            logf("quadro %llu decodificado: rel_pts=%lld (%.3f s)", static_cast<unsigned long long>(frames_decoded),
++                 static_cast<long long>(rel), rel / 90000.0);
++        ++frames_decoded;
++        push_frame(std::move(out));
++    }
++
++    void decode_packet(const std::uint8_t *data, std::size_t size, std::int64_t pts) {
++        if (stopping()) return;
++        av_packet_unref(pkt);
++        pkt->data = const_cast<std::uint8_t *>(data);
++        pkt->size = static_cast<int>(size);
++        pkt->pts = pts;
++        pkt->dts = AV_NOPTS_VALUE;
++        const int r = avcodec_send_packet(dec, pkt);
++        if (r < 0 && r != AVERROR(EAGAIN)) {
++            if (send_errors++ < 5)
++                logf("avcodec_send_packet erro %d (tamanho %zu, pts %lld)", r, size, static_cast<long long>(pts));
++        }
++        drain_frames();
++    }
++
++    void video_emit(std::size_t end) {
++        if (have_pic && end > 0) decode_packet(vcur.data(), end, pic_pts);
++        vcur.erase(vcur.begin(), vcur.begin() + static_cast<std::ptrdiff_t>(end));
++        have_pic = false;
++        pic_pts = AV_NOPTS_VALUE;
++        vscan = 0;
++    }
++
++    void video_feed(const std::uint8_t *d, std::size_t n) {
++        vcur.insert(vcur.end(), d, d + n);
++        std::size_t pos = vscan > 3 ? vscan - 3 : 0;
++        while (pos + 4 <= vcur.size()) {
++            if (vcur[pos] == 0 && vcur[pos + 1] == 0 && vcur[pos + 2] == 1) {
++                const std::uint8_t sc = vcur[pos + 3];
++                if (sc == 0x00) {
++                    if (have_pic) {
++                        video_emit(pos);
++                        pos = 0;
++                        continue;
++                    }
++                    have_pic = true;
++                    pic_pts = marker_pts;
++                } else if ((sc == 0xB3 || sc == 0xB8) && have_pic) {
++                    video_emit(pos);
++                    pos = 0;
++                    continue;
++                }
++                pos += 4;
++            } else {
++                ++pos;
++            }
++        }
++        vscan = vcur.size();
++    }
++
++    bool parse_pack(const std::uint8_t *pk, std::size_t n) {
++        if (n != kPackSize) return false;
++        if (!(pk[0] == 0 && pk[1] == 0 && pk[2] == 1 && pk[3] == 0xBA)) {
++            if (bad_packs++ < 3) logf("pack sem cabecalho MPEG-PS (00 00 01 BA)");
++            fail("pack PSS invalido");
++            return false;
++        }
++        std::size_t j = 14 + (pk[13] & 7u);
++        while (j + 6 <= kPackSize) {
++            if (!(pk[j] == 0 && pk[j + 1] == 0 && pk[j + 2] == 1)) {
++                if (bad_packs++ < 3) logf("start code invalido dentro do pack (off %zu)", j);
++                break;
++            }
++            const std::uint8_t sid = pk[j + 3];
++            if (sid == 0xB9 || sid == 0xBA) break;
++            const std::size_t plen = (static_cast<std::size_t>(pk[j + 4]) << 8) | pk[j + 5];
++            std::size_t end = plen ? j + 6 + plen : kPackSize;
++            if (end > kPackSize) end = kPackSize;
++            if (sid == 0xE0 || sid == 0xBD) {
++                if (j + 9 > end) break;
++                const std::uint8_t flags2 = pk[j + 7];
++                const std::uint8_t hl = pk[j + 8];
++                std::size_t pay = j + 9 + hl;
++                if (pay > end) pay = end;
++                if (sid == 0xE0 && (flags2 & 0x80) && hl >= 5 && j + 14 <= end) {
++                    const std::uint8_t *q = pk + j + 9;
++                    const std::int64_t v = (static_cast<std::int64_t>((q[0] >> 1) & 7) << 30) | (static_cast<std::int64_t>(q[1]) << 22) |
++                                           (static_cast<std::int64_t>((q[2] >> 1) & 0x7F) << 15) | (static_cast<std::int64_t>(q[3]) << 7) |
++                                           (static_cast<std::int64_t>((q[4] >> 1) & 0x7F));
++                    marker_pts = v;
++                }
++                const std::uint8_t *d = pk + pay;
++                const std::size_t dn = end - pay;
++                if (sid == 0xE0) {
++                    es_bytes += dn;
++                    video_feed(d, dn);
++                } else if (dn >= 4 && d[0] == 0xFF && d[1] == 0xA0 && d[2] == 0x00 && d[3] == 0x00) {
++                    if (!audio_feed(d + 4, dn - 4)) return false;
++                } else {
++                    if (!prefix_warned++) logf("PES de audio sem prefixo ff A0 00 00; tratando como continuacao");
++                    if (!audio_feed(d, dn)) return false;
++                }
++            }
++            if (stopping()) return false;
++            if (plen == 0) break;
++            j = end;
++        }
++        return true;
++    }
++
++    bool init_decoder() {
++        const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO);
++        if (!codec) return false;
++        dec = avcodec_alloc_context3(codec);
++        if (!dec) return false;
++        dec->thread_count = 1;
++        dec->thread_type = 0;
++        if (avcodec_open2(dec, codec, nullptr) < 0) return false;
++        frm = av_frame_alloc();
++        pkt = av_packet_alloc();
++        pack.resize(kPackSize);
++        return frm && pkt;
++    }
++
++    void cleanup() {
++        if (sws) sws_freeContext(sws);
++        sws = nullptr;
++        if (frm) av_frame_free(&frm);
++        if (pkt) av_packet_free(&pkt);
++        if (dec) avcodec_free_context(&dec);
++    }
++
++    void run() {
++        logf("decodificador: %s (libavcodec %u)", "mpeg2video", avcodec_version());
++        if (!init_decoder()) {
++            fail("nao foi possivel abrir o decodificador MPEG-2");
++            cleanup();
++            {
++                std::lock_guard<std::mutex> lk(p.mu);
++                p.eof = true;
++                p.cv.notify_all();
++            }
++            return;
++        }
++        bool ok = true;
++        for (;;) {
++            if (stopping()) {
++                ok = false;
++                break;
++            }
++            const std::size_t got = read_ring(pack.data(), kPackSize);
++            if (got == 0) break;
++            if (got < kPackSize) {
++                logf("pack final incompleto (%zu bytes), ignorado", got);
++                break;
++            }
++            if (!parse_pack(pack.data(), got)) {
++                ok = false;
++                break;
++            }
++        }
++        if (ok && !stopping()) {
++            if (have_pic && !vcur.empty()) {
++                decode_packet(vcur.data(), vcur.size(), pic_pts);
++                vcur.clear();
++                have_pic = false;
++            }
++            av_packet_unref(pkt);
++            pkt->data = nullptr;
++            pkt->size = 0;
++            pkt->pts = AV_NOPTS_VALUE;
++            avcodec_send_packet(dec, pkt);
++            drain_frames();
++            logf("fim do arquivo: %llu quadros decodificados, %llu bytes de video ES, %u erros de envio",
++                 static_cast<unsigned long long>(frames_decoded), static_cast<unsigned long long>(es_bytes), send_errors);
++        }
++        {
++            std::lock_guard<std::mutex> lk(p.mu);
++            p.eof = true;
++            p.cv.notify_all();
++        }
++        cleanup();
++    }
++};
++
++// ---------- leitura do disco (thread de emulacao) ----------
++
++void ring_write_locked(Player &p, const std::uint8_t *data, std::size_t n) {
++    const std::size_t free_bytes = kRingCap - p.ring_size;
++    if (n > free_bytes) n = free_bytes;
++    std::size_t first = std::min(n, kRingCap - p.ring_wr);
++    std::memcpy(p.ring.data() + p.ring_wr, data, first);
++    if (n > first) std::memcpy(p.ring.data(), data + first, n - first);
++    p.ring_wr = (p.ring_wr + n) % kRingCap;
++    p.ring_size += n;
++}
++
++void pump_disc(Player &p, std::size_t max_bytes) {
++    if (p.pump_tmp.size() < kPumpChunk) p.pump_tmp.resize(kPumpChunk);
++    std::size_t budget = max_bytes;
++    for (;;) {
++        std::size_t free_bytes, sectors_left;
++        {
++            std::lock_guard<std::mutex> lk(p.mu);
++            if (p.stop || p.pumped_sectors >= p.total_sectors) {
++                if (p.pumped_sectors >= p.total_sectors && !p.in_eof) {
++                    p.in_eof = true;
++                    p.cv.notify_all();
++                }
++                return;
++            }
++            free_bytes = kRingCap - p.ring_size;
++            sectors_left = static_cast<std::size_t>(p.total_sectors - p.pumped_sectors);
++        }
++        if (free_bytes < 2048) return;
++        std::size_t sectors = std::min<std::size_t>(free_bytes / 2048, sectors_left);
++        sectors = std::min<std::size_t>(sectors, budget / 2048);
++        sectors = std::min<std::size_t>(sectors, kPumpChunk / 2048);
++        if (!sectors) return;
++        const std::uint32_t lba = p.sector + p.pumped_sectors;
++        if (!disc::read(lba, static_cast<std::uint32_t>(sectors), p.pump_tmp.data())) {
++            logf("falha ao ler o disco (setor %u, %zu setores)", lba, sectors);
++            std::lock_guard<std::mutex> lk(p.mu);
++            if (!p.failed) {
++                p.failed = true;
++                p.fail_msg = "falha de leitura do disco";
++            }
++            p.cv.notify_all();
++            return;
++        }
++        const std::size_t bytes = sectors * 2048;
++        {
++            std::lock_guard<std::mutex> lk(p.mu);
++            ring_write_locked(p, p.pump_tmp.data(), bytes);
++            p.pumped_sectors += static_cast<std::uint32_t>(sectors);
++            if (p.pumped_sectors >= p.total_sectors) p.in_eof = true;
++            p.cv.notify_all();
++        }
++        if (budget < bytes + 2048) return;
++        budget -= bytes;
++    }
++}
++
++// ---------- legendas em pt-BR (GDI no Windows) ----------
++
++#ifdef PS2_FILM_GDI
++void build_subtitle_layer(const std::string &utf8, int ax, int ay, std::vector<std::uint32_t> &layer) {
++    layer.assign(static_cast<std::size_t>(kCanvasW) * kCanvasH, 0u);
++    if (utf8.empty()) return;
++    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
++    if (wlen <= 0) return;
++    std::wstring text(static_cast<std::size_t>(wlen), L'\0');
++    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &text[0], wlen);
++    HFONT font = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
++                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
++    if (!font)
++        font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
++                           ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Arial");
++    HDC dc = CreateCompatibleDC(nullptr);
++    BITMAPINFO bi{};
++    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++    bi.bmiHeader.biWidth = kCanvasW;
++    bi.bmiHeader.biHeight = -kCanvasH;  // top-down
++    bi.bmiHeader.biPlanes = 1;
++    bi.bmiHeader.biBitCount = 32;
++    bi.bmiHeader.biCompression = BI_RGB;
++    void *bits = nullptr;
++    HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
++    if (!dc || !bmp || !bits || !font) {
++        if (bmp) DeleteObject(bmp);
++        if (dc) DeleteDC(dc);
++        if (font) DeleteObject(font);
++        return;
++    }
++    const HGDIOBJ old_bmp = SelectObject(dc, bmp);
++    const HGDIOBJ old_font = SelectObject(dc, font);
++    std::memset(bits, 0, static_cast<std::size_t>(kCanvasW) * kCanvasH * 4);
++    SetBkMode(dc, TRANSPARENT);
++    SetTextColor(dc, RGB(255, 255, 255));
++    const int max_width = 560;
++    std::vector<std::wstring> lines;
++    std::size_t pos = 0;
++    for (;;) {
++        const std::size_t nl = text.find(L'\n', pos);
++        const std::wstring para = text.substr(pos, nl == std::wstring::npos ? std::wstring::npos : nl - pos);
++        std::wstring line;
++        std::size_t i = 0;
++        while (i < para.size()) {
++            while (i < para.size() && para[i] == L' ') ++i;
++            std::size_t j = i;
++            while (j < para.size() && para[j] != L' ') ++j;
++            if (j == i) break;
++            const std::wstring word = para.substr(i, j - i);
++            const std::wstring cand = line.empty() ? word : line + L" " + word;
++            SIZE sz{};
++            GetTextExtentPoint32W(dc, cand.c_str(), static_cast<int>(cand.size()), &sz);
++            if (!line.empty() && sz.cx > max_width) {
++                lines.push_back(line);
++                line = word;
++            } else {
++                line = cand;
++            }
++            i = j;
++        }
++        if (!line.empty()) lines.push_back(line);
++        if (nl == std::wstring::npos) break;
++        pos = nl + 1;
++    }
++    const int line_h = 18;
++    const int total_h = static_cast<int>(lines.size()) * line_h;
++    int y = ay - total_h / 2;
++    for (const auto &ln : lines) {
++        SIZE sz{};
++        GetTextExtentPoint32W(dc, ln.c_str(), static_cast<int>(ln.size()), &sz);
++        TextOutW(dc, ax - sz.cx / 2, y + 1, ln.c_str(), static_cast<int>(ln.size()));
++        y += line_h;
++    }
++    GdiFlush();
++    std::vector<std::uint8_t> mask(static_cast<std::size_t>(kCanvasW) * kCanvasH);
++    const std::uint8_t *px = static_cast<const std::uint8_t *>(bits);
++    for (std::size_t i = 0; i < mask.size(); ++i) mask[i] = std::max(px[i * 4], std::max(px[i * 4 + 1], px[i * 4 + 2]));
++    std::vector<std::uint8_t> outl(mask.size(), 0);
++    for (int yy = 0; yy < kCanvasH; ++yy) {
++        for (int xx = 0; xx < kCanvasW; ++xx) {
++            std::uint8_t m = 0;
++            for (int dy = -1; dy <= 1 && m < 255; ++dy) {
++                const int y2 = yy + dy;
++                if (y2 < 0 || y2 >= kCanvasH) continue;
++                for (int dx = -2; dx <= 2; ++dx) {
++                    const int x2 = xx + dx;
++                    if (x2 < 0 || x2 >= kCanvasW) continue;
++                    m = std::max(m, mask[static_cast<std::size_t>(y2) * kCanvasW + x2]);
++                    if (m == 255) break;
++                }
++            }
++            outl[static_cast<std::size_t>(yy) * kCanvasW + xx] = m;
++        }
++    }
++    for (std::size_t i = 0; i < mask.size(); ++i) {
++        const float af = mask[i] / 255.0f, ao = outl[i] / 255.0f * 0.9f;
++        if (af <= 0.0f && ao <= 0.0f) continue;
++        const float a = af + ao * (1.0f - af);
++        if (a <= 0.0f) continue;
++        const float c = 255.0f * af / a;  // branco sobre contorno preto
++        const std::uint32_t g = static_cast<std::uint32_t>(c + 0.5f);
++        const std::uint32_t al = static_cast<std::uint32_t>(a * 255.0f + 0.5f);
++        layer[i] = (al << 24) | (g << 16) | (g << 8) | g;
++    }
++    SelectObject(dc, old_font);
++    SelectObject(dc, old_bmp);
++    DeleteObject(bmp);
++    DeleteObject(font);
++    DeleteDC(dc);
++}
++#else
++void build_subtitle_layer(const std::string &, int, int, std::vector<std::uint32_t> &layer) {
++    layer.assign(static_cast<std::size_t>(kCanvasW) * kCanvasH, 0u);
++}
++#endif
++
++void compose_canvas(Player &p) {
++    p.canvas = p.cur_rgba;
++    if (!p.sub.active) return;
++    const std::uint32_t *s = p.sub.layer.data();
++    std::uint32_t *d = p.canvas.data();
++    for (std::size_t i = 0; i < p.canvas.size(); ++i) {
++        const std::uint32_t sv = s[i];
++        const std::uint32_t a = sv >> 24;
++        if (!a) continue;
++        if (a == 255) {
++            d[i] = sv | 0xFF000000u;
++            continue;
++        }
++        const std::uint32_t dv = d[i];
++        const std::uint32_t ia = 255 - a;
++        const std::uint32_t r = ((sv & 255) * a + (dv & 255) * ia) / 255;
++        const std::uint32_t g = (((sv >> 8) & 255) * a + ((dv >> 8) & 255) * ia) / 255;
++        const std::uint32_t b = (((sv >> 16) & 255) * a + ((dv >> 16) & 255) * ia) / 255;
++        d[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
++    }
++}
++
++void dump_ppm(Player &p, std::uint64_t index) {
++    if (!p.dump_enabled) return;
++    if (index % p.dump_every != 0) return;
++    if (p.last_dump_index == index) return;
++    p.last_dump_index = index;
++    char name[64];
++    std::snprintf(name, sizeof name, "f%05llu.ppm", static_cast<unsigned long long>(index));
++    const std::string path = os::utf8(std::filesystem::path(p.dump_dir) / name);
++    std::FILE *f = os::open(path.c_str(), "wb");
++    if (!f) {
++        logf("nao consegui escrever %s; dumps desligados", path.c_str());
++        p.dump_enabled = false;
++        return;
++    }
++    std::fprintf(f, "P6\n%d %d\n255\n", kCanvasW, kCanvasH);
++    std::vector<std::uint8_t> row(static_cast<std::size_t>(kCanvasW) * 3);
++    for (int y = 0; y < kCanvasH; ++y) {
++        const std::uint32_t *src = p.canvas.data() + static_cast<std::size_t>(y) * kCanvasW;
++        for (int x = 0; x < kCanvasW; ++x) {
++            const std::uint32_t v = src[x];
++            row[x * 3] = static_cast<std::uint8_t>(v & 255);
++            row[x * 3 + 1] = static_cast<std::uint8_t>((v >> 8) & 255);
++            row[x * 3 + 2] = static_cast<std::uint8_t>((v >> 16) & 255);
++        }
++        std::fwrite(row.data(), 1, row.size(), f);
++    }
++    std::fclose(f);
++    logf("dump do quadro %llu -> %s", static_cast<unsigned long long>(index), path.c_str());
++}
++
++bool rect_for_window(std::uint32_t ww, std::uint32_t wh, std::uint32_t &rw, std::uint32_t &rh, std::uint32_t &rx, std::uint32_t &ry) {
++    rw = rh = rx = ry = 0;
++    if (!ww || !wh) return false;
++    const double aspect = ps2::g_options.widescreen ? 16.0 / 9.0 : 4.0 / 3.0;
++    const double vw = std::min<double>(ww, wh * aspect), vh = vw / aspect;
++    rw = static_cast<std::uint32_t>(std::max(1.0, std::floor(vw + 0.5)));
++    rh = static_cast<std::uint32_t>(std::max(1.0, std::floor(vh + 0.5)));
++    if (rw > ww) rw = ww;
++    if (rh > wh) rh = wh;
++    rx = (ww - rw) / 2;
++    ry = (wh - rh) / 2;
++    return rw > 0 && rh > 0;
++}
++
++void publish_scaled(Player &p, std::uint32_t rw, std::uint32_t rh, std::uint32_t rx, std::uint32_t ry) {
++    std::vector<std::uint32_t> out(static_cast<std::size_t>(rw) * rh);
++    if (rw == static_cast<std::uint32_t>(kCanvasW) && rh == static_cast<std::uint32_t>(kCanvasH)) {
++        out = p.canvas;
++    } else {
++        if (!p.canvas_sws || p.sws_w != rw || p.sws_h != rh) {
++            if (p.canvas_sws) sws_freeContext(p.canvas_sws);
++            p.canvas_sws = sws_getContext(kCanvasW, kCanvasH, AV_PIX_FMT_RGBA, static_cast<int>(rw), static_cast<int>(rh), AV_PIX_FMT_RGBA,
++                                          SWS_BILINEAR, nullptr, nullptr, nullptr);
++            p.sws_w = rw;
++            p.sws_h = rh;
++        }
++        if (p.canvas_sws) {
++            const std::uint8_t *src[4] = {reinterpret_cast<const std::uint8_t *>(p.canvas.data()), nullptr, nullptr, nullptr};
++            const int src_ls[4] = {kCanvasW * 4, 0, 0, 0};
++            std::uint8_t *dst[4] = {reinterpret_cast<std::uint8_t *>(out.data()), nullptr, nullptr, nullptr};
++            const int dst_ls[4] = {static_cast<int>(rw) * 4, 0, 0, 0};
++            sws_scale(p.canvas_sws, src, src_ls, 0, kCanvasH, dst, dst_ls);
++        }
++    }
++    publish_overlay(std::move(out), rw, rh, rx, ry);
++}
++
++// ---------- abertura / passo / fechamento (thread de emulacao) ----------
++
++void stop_player(const char *why) {
++    Player &p = player();
++    bool was_active = false;
++    {
++        std::lock_guard<std::mutex> lk(p.mu);
++        was_active = p.active;
++        p.stop = true;
++        p.cv.notify_all();
++    }
++    if (p.thread.joinable()) p.thread.join();
++    std::uint64_t frames = 0, clock = 0;
++    {
++        std::lock_guard<std::mutex> lk(p.mu);
++        frames = p.frames.size();
++        clock = p.clock_samples;
++        p.active = false;
++        p.started = false;
++        p.stop = false;
++        p.eof = false;
++        p.failed = false;
++        p.fail_msg.clear();
++        p.finished = false;
++        p.ready = false;
++        p.duration_known = false;
++        p.frames.clear();
++        p.aud.clear();
++        p.aud_head = 0;
++        p.ring_rd = p.ring_wr = p.ring_size = 0;
++        p.in_eof = false;
++        p.ctx = 0;
++        p.movie_index = -1;
++        p.clock_samples = 0;
++        p.duration_samples = 0;
++        p.audio_total_bytes = 0;
++        p.audio_rate = 48000;
++        p.underruns = 0;
++    }
++    p.have_current = false;
++    p.cur_rgba.clear();
++    p.canvas.clear();
++    p.sub = SubCache{};
++    p.composed_once = false;
++    p.have_rect = false;
++    p.last_rw = p.last_rh = p.last_rx = p.last_ry = 0;
++    if (p.canvas_sws) {
++        sws_freeContext(p.canvas_sws);
++        p.canvas_sws = nullptr;
++        p.sws_w = p.sws_h = 0;
++    }
++    if (was_active) {
++        logf("close (%s): %llu quadros na fila, relogio %.3f s", why ? why : "?", static_cast<unsigned long long>(frames), clock / 48000.0);
++        publish_clear();
++    }
++}
++
++std::int64_t film_open(std::uint32_t ctx, std::uint32_t path_ptr) {
++    Player &p = player();
++    stop_player("abertura de outro filme");
++    const std::string path = read_guest_string(path_ptr);
++    const auto entry = disc::find(path);
++    if (!entry || entry->directory) {
++        logf("open: arquivo nao encontrado no disco: \"%s\"", path.c_str());
++        return 0;
++    }
++    int movie = identify_movie(*entry, path);
++    // PS2_FILM_MOVIE=<0..45>: forca o indice do filme (testes com o disco redirecionado, quando o caminho do jogo
++    // e o de outro filme mas os dados sao os deste).
++    if (const std::string forced = os::env("PS2_FILM_MOVIE"); !forced.empty()) {
++        const int v = std::atoi(forced.c_str());
++        if (v >= 0 && v < 46) movie = v;
++    }
++    const std::uint64_t packs = entry->size / kPackSize;
++    logf("open: ctx=%08X path=\"%s\" setor=%u tamanho=%u -> filme %d (bloco de legenda %d), %llu packs", ctx, path.c_str(), entry->sector,
++         entry->size, movie, subs::block_for_movie(movie), static_cast<unsigned long long>(packs));
++    if (packs == 0) {
++        logf("open: arquivo vazio/pequeno demais (%u bytes); filme sera encerrado", entry->size);
++        return 0;
++    }
++    if (p.ring.size() != kRingCap) p.ring.resize(kRingCap);
++    {
++        std::lock_guard<std::mutex> lk(p.mu);
++        p.active = true;
++        p.started = false;
++        p.stop = false;
++        p.eof = false;
++        p.failed = false;
++        p.fail_msg.clear();
++        p.finished = false;
++        p.ready = false;
++        p.duration_known = false;
++        p.ctx = ctx;
++        p.movie_index = movie;
++        p.total_packs = packs;
++        p.sector = entry->sector;
++        p.total_sectors = static_cast<std::uint32_t>((packs * kPackSize) / 2048);
++        p.pumped_sectors = 0;
++        p.in_eof = false;
++        p.ring_rd = p.ring_wr = p.ring_size = 0;
++        p.frames.clear();
++        p.aud.clear();
++        p.aud_head = 0;
++        p.audio_rate = 48000;
++        p.audio_total_bytes = 0;
++        p.duration_samples = 0;
++        p.underruns = 0;
++        p.clock_samples = 0;
++    }
++    p.display_index = 0;
++    p.have_current = false;
++    p.cur_rgba.clear();
++    p.canvas.assign(static_cast<std::size_t>(kCanvasW) * kCanvasH, 0u);
++    p.sub = SubCache{};
++    p.composed_once = false;
++    p.have_rect = false;
++    p.last_rw = p.last_rh = p.last_rx = p.last_ry = 0;
++    if (p.canvas_sws) {
++        sws_freeContext(p.canvas_sws);
++        p.canvas_sws = nullptr;
++        p.sws_w = p.sws_h = 0;
++    }
++    p.dump_dir = os::env("PS2_FILM_DUMP");
++    p.dump_enabled = !p.dump_dir.empty() && p.dump_dir != "0";
++    p.dump_every = 30;
++    if (const std::string ev = os::env("PS2_FILM_DUMP_EVERY"); !ev.empty()) {
++        const int v = std::atoi(ev.c_str());
++        if (v > 0) p.dump_every = static_cast<std::uint32_t>(v);
++    }
++    p.last_dump_index = ~0ull;
++    if (p.dump_enabled) {
++        std::error_code ec;
++        std::filesystem::create_directories(os::path(p.dump_dir), ec);
++        logf("dump de quadros ligado: %s (a cada %u quadros)", p.dump_dir.c_str(), p.dump_every);
++    }
++    publish_clear();
++    p.thread = std::thread([&p] { Worker w(p); w.run(); });
++
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
++    bool ready = false, bad = false;
++    std::string why;
++    for (;;) {
++        pump_disc(p, SIZE_MAX);
++        std::unique_lock<std::mutex> lk(p.mu);
++        if (p.failed) {
++            bad = true;
++            why = p.fail_msg;
++            break;
++        }
++        if (p.ready || (p.eof && !p.frames.empty()) || p.eof) {
++            ready = true;
++            break;
++        }
++        if (std::chrono::steady_clock::now() >= deadline) break;
++        p.cv.wait_for(lk, std::chrono::milliseconds(5));
++    }
++    if (!ready || bad) {
++        std::size_t nf = 0, na = 0;
++        {
++            std::lock_guard<std::mutex> lk(p.mu);
++            nf = p.frames.size();
++            na = (p.aud.size() - p.aud_head) / 2;
++        }
++        logf("open: falhou (%s); quadros=%zu audio=%zu amostras; filme sera encerrado", bad ? why.c_str() : "tempo esgotado", nf, na);
++        stop_player("falha na abertura");
++        return 0;
++    }
++    std::size_t nf = 0, na = 0;
++    double duration = -1.0;
++    {
++        std::lock_guard<std::mutex> lk(p.mu);
++        p.started = true;
++        nf = p.frames.size();
++        na = (p.aud.size() - p.aud_head) / 2;
++        if (p.duration_known) duration = p.duration_samples / 48000.0;
++        p.cv.notify_all();
++    }
++    logf("open: pronto: %zu quadros na fila, %zu amostras de audio (%.3f s), duracao %.3f s", nf, na, na / 48000.0, duration);
++    return 0;
++}
++
++std::int64_t film_step(std::uint32_t ctx) {
++    Player &p = player();
++    {
++        std::lock_guard<std::mutex> lk(p.mu);
++        if (!p.active || !p.started) return 1;
++        if (ctx != p.ctx) return 1;
++        if (p.finished) return 1;
++    }
++    pump_disc(p, 128 * 1024);
++
++    bool advanced = false, finished = false, failed = false;
++    std::string fail_msg;
++    {
++        std::lock_guard<std::mutex> lk(p.mu);
++        if (ctx != p.ctx || p.finished) return 1;
++        if (p.failed) {
++            failed = true;
++            fail_msg = p.fail_msg;
++        } else {
++            const std::int64_t now_ticks = static_cast<std::int64_t>(p.clock_samples * 90000ull / p.audio_rate);
++            const bool clock_end = p.duration_known && p.clock_samples >= p.duration_samples;
++            while (!p.frames.empty()) {
++                const Frame &f = p.frames.front();
++                // Acabou o relogio (ou o som) do filme: mostra tudo o que faltar, sem esperar o PTS de cada quadro,
++                // para o filme nunca terminar com quadros ainda na fila (ex.: quando a decodificacao fica atras).
++                if (clock_end || f.rel_pts <= 0 || now_ticks >= f.rel_pts) {
++                    p.display_index = f.index;
++                    p.cur_rgba = std::move(p.frames.front().rgba);
++                    p.have_current = true;
++                    p.frames.pop_front();
++                    advanced = true;
++                } else {
++                    break;
++                }
++            }
++            if (advanced) p.cv.notify_all();
++            // Fim de verdade: o relogio chegou ao fim do audio, o worker decodificou o arquivo inteiro e o
++            // ultimo quadro ja foi mostrado.
++            if (clock_end && p.eof && p.frames.empty()) {
++                p.finished = true;
++                finished = true;
++            }
++        }
++    }
++    if (failed) {
++        logf("erro no meio do filme (%s); encerrando", fail_msg.c_str());
++        {
++            std::lock_guard<std::mutex> lk(p.mu);
++            p.finished = true;
++        }
++        publish_clear();
++        return 1;
++    }
++    if (p.have_current) {
++        // legenda do quadro atual (janela ativa [start-5, end+4])
++        const char *text = nullptr;
++        int sx = 0, sy = 0;
++        const subs::Block blk = subs::block(static_cast<std::uint32_t>(subs::block_for_movie(p.movie_index)));
++        if (blk.entries && blk.texts) {
++            for (std::size_t i = 0; i < blk.entry_count; ++i) {
++                const subs::Entry &e = blk.entries[i];
++                if (p.display_index + 5 < e.start_frame) continue;
++                if (p.display_index > static_cast<std::uint64_t>(e.end_frame) + 4) continue;
++                if (e.text_index < blk.text_count && blk.texts[e.text_index]) {
++                    text = blk.texts[e.text_index];
++                    sx = e.x;
++                    sy = e.y;
++                }
++                break;
++            }
++        }
++        const bool sub_changed = text != p.sub.text || (text && (sx != p.sub.x || sy != p.sub.y));
++        if (sub_changed) {
++            p.sub.text = text;
++            p.sub.x = sx;
++            p.sub.y = sy;
++            p.sub.active = text != nullptr;
++            if (text) {
++                build_subtitle_layer(text, sx, sy, p.sub.layer);
++                logf("f%llu legenda bloco=%d pos=(%d,%d): \"%s\"", static_cast<unsigned long long>(p.display_index), subs::block_for_movie(p.movie_index), sx, sy, text);
++            } else {
++                p.sub.layer.clear();
++            }
++        }
++
++        std::uint32_t ww = 0, wh = 0, rw = 0, rh = 0, rx = 0, ry = 0;
++        ps2::gs::window_size(ww, wh);
++        const bool has_rect = rect_for_window(ww, wh, rw, rh, rx, ry);
++        const bool rect_changed = has_rect != p.have_rect || rw != p.last_rw || rh != p.last_rh || rx != p.last_rx || ry != p.last_ry;
++        const bool need_compose = !p.composed_once || advanced || sub_changed || rect_changed;
++        if (need_compose) {
++            compose_canvas(p);
++            p.composed_once = true;
++            if (advanced) dump_ppm(p, p.display_index);
++            if (has_rect) {
++                publish_scaled(p, rw, rh, rx, ry);
++                p.have_rect = true;
++                p.last_rw = rw;
++                p.last_rh = rh;
++                p.last_rx = rx;
++                p.last_ry = ry;
++            } else if (p.have_rect || !p.composed_once) {
++                p.have_rect = false;
++                p.last_rw = p.last_rh = p.last_rx = p.last_ry = 0;
++                publish_clear();
++            }
++        }
++    }
++    if (finished) {
++        std::uint64_t frames_shown = 0, clock = 0, dur = 0;
++        {
++            std::lock_guard<std::mutex> lk(p.mu);
++            frames_shown = p.display_index;
++            clock = p.clock_samples;
++            dur = p.duration_samples;
++        }
++        logf("fim: quadro %llu, relogio %.3f s de %.3f s", static_cast<unsigned long long>(frames_shown), clock / 48000.0, dur / 48000.0);
++        return 1;
++    }
++    return 0;
++}
++
++std::int64_t film_close(std::uint32_t ctx, std::uint32_t reason) {
++    Player &p = player();
++    if (!p.active && !p.thread.joinable()) return 0;
++    if (p.active && ctx != 0 && ctx != p.ctx) {
++        logf("close: ctx %08X diferente do aberto %08X (seguindo com o fechamento)", ctx, p.ctx);
++    }
++    stop_player("pedido do jogo");
++    (void)reason;
++    return 0;
++}
++
++std::int64_t film_frame(std::uint32_t ctx) {
++    Player &p = player();
++    std::lock_guard<std::mutex> lk(p.mu);
++    if (!p.active && !p.finished) return 0;
++    if (ctx != 0 && ctx != p.ctx) return 0;
++    return static_cast<std::int64_t>(p.display_index);
++}
++
++}  // namespace
++
++bool hle_syscall(std::uint32_t n, std::uint32_t a0, std::uint32_t a1, std::uint32_t a2, std::uint32_t a3, std::int64_t &result) {
++    (void)a2;
++    (void)a3;
++    switch (n) {
++    case 0x100: result = film_open(a0, a1); return true;
++    case 0x101: result = film_step(a0); return true;
++    case 0x102: result = film_close(a0, a1); return true;
++    case 0x103: result = film_frame(a0); return true;
++    case 0x104: result = 0; return true;  // OSD/legendas: o player nativo desenha por cima
++    default: return false;
++    }
++}
++
++void audio_mix(std::int16_t *out, std::size_t frames) {
++    Player &p = player();
++    std::unique_lock<std::mutex> lk(p.mu);
++    if (!p.active || !p.started || p.finished || p.failed) return;
++    const bool before_end = !p.duration_known || p.clock_samples < p.duration_samples;
++    const std::size_t avail = (p.aud.size() - p.aud_head) / 2;
++    const std::size_t take = std::min(avail, frames);
++    if (take) {
++        if (before_end) {
++            const std::int16_t *src = p.aud.data() + p.aud_head;
++            for (std::size_t i = 0; i < take * 2; ++i) {
++                const int v = static_cast<int>(out[i]) + static_cast<int>(src[i]);
++                out[i] = static_cast<std::int16_t>(std::clamp(v, -32768, 32767));
++            }
++        }
++        // Depois do fim do audio, o PCM que ainda chega do worker e descartado (e nao somado a saida), para o
++        // worker nunca ficar preso em push_pcm quando o relogio acabou antes da decodificacao.
++        p.aud_head += take * 2;
++        if (p.aud_head >= p.aud.size()) {
++            p.aud.clear();
++            p.aud_head = 0;
++        } else if (p.aud_head >= 65536 && p.aud_head * 2 >= p.aud.size()) {
++            p.aud.erase(p.aud.begin(), p.aud.begin() + static_cast<std::ptrdiff_t>(p.aud_head));
++            p.aud_head = 0;
++        }
++        p.cv.notify_all();
++    } else if (before_end && p.duration_known && p.clock_samples + frames < p.duration_samples) {
++        if (p.underruns < 5) logf("audio: sem PCM no buffer (underrun #%u em %.3f s)", ++p.underruns, p.clock_samples / 48000.0);
++        else ++p.underruns;
++    }
++    if (before_end) p.clock_samples += frames;
++}
++
++bool overlay_fetch(std::uint64_t &seen, Overlay &out) {
++    Pub &b = pub();
++    std::lock_guard<std::mutex> lk(b.mu);
++    if (b.epoch == seen) return false;
++    seen = b.epoch;
++    out.rgba = b.rgba;
++    out.width = b.w;
++    out.height = b.h;
++    out.x = b.x;
++    out.y = b.y;
++    out.epoch = b.epoch;
++    return true;
++}
++
++bool playing() {
++    Player &p = player();
++    std::lock_guard<std::mutex> lk(p.mu);
++    return p.active;
++}
++
++}  // namespace ps2::film
+diff --git a/runtime/src/film_subs.cpp b/runtime/src/film_subs.cpp
+new file mode 100644
+index 0000000..2afe969
+--- /dev/null
++++ b/runtime/src/film_subs.cpp
+@@ -0,0 +1,922 @@
++// Legendas dos filmes de 10.000 Bullets em pt-BR (dados proprios do BulletsRecomp).
++// Gerado por _work/fase1/gen_film_subs.py a partir dos tempos/posicoes do formato MSP_0000;
++// os textos sao a traducao pt-BR feita para o port, sem copiar os textos originais em ingles.
++#include "film_subs.hpp"
++
++namespace ps2::film::subs {
++namespace {
++
++const Entry kE0[] = {
++    {10u, 105u, 0u, 320, 224},
++    {125u, 205u, 1u, 320, 224},
++    {280u, 341u, 2u, 320, 224},
++    {375u, 465u, 3u, 320, 224},
++};
++const char* const kT0[] = {
++    "Minha primeira lembran\303\247a foi de sangue jorrando...",
++    "Meus primeiros pensamentos foram de vingan\303\247a.",
++    "Foi assim que tudo come\303\247ou.",
++    "Provavelmente vai terminar do mesmo jeito.",
++};
++
++const Entry kE1[] = {
++    {25u, 65u, 0u, 320, 400},
++    {137u, 160u, 1u, 320, 400},
++    {204u, 296u, 2u, 320, 400},
++    {301u, 373u, 3u, 320, 400},
++    {378u, 424u, 4u, 320, 400},
++    {429u, 527u, 5u, 320, 400},
++    {532u, 605u, 6u, 320, 400},
++    {627u, 687u, 7u, 320, 400},
++    {722u, 761u, 8u, 320, 400},
++};
++const char* const kT1[] = {
++    "Pronto, Crow?",
++    "Sim.",
++    "Voc\303\252 vai adorar o novo equipamento que recebemos.",
++    "Podemos projetar hologramas em 3D!",
++    "Estamos usando proje\303\247\303\243o retiniana\342\200\246",
++    "Tecnologia de ponta, quase fic\303\247\303\243o cient\303\255fica!",
++    "Cara, \303\251 como aquele filme que eu vi.",
++    "Come\303\247a logo isso.",
++    "T\303\241.",
++};
++
++const Entry kE2[] = {
++    {28u, 105u, 0u, 320, 400},
++    {118u, 230u, 1u, 320, 400},
++    {249u, 401u, 2u, 320, 400},
++    {441u, 509u, 3u, 320, 400},
++};
++const char* const kT2[] = {
++    "Est\303\241 quieto demais. N\303\243o gostei.",
++    "Desta vez \303\251 mais que um simples contrato de assassinato. T\303\241, como sempre\342\200\246",
++    "Eu vou na frente, voc\303\252 cobre minhas costas... se a gente sair vivo.",
++    "Duas Jameson's, eu pago.",
++};
++
++const Entry kE3[] = {
++    {95u, 162u, 0u, 320, 400},
++    {165u, 243u, 1u, 320, 400},
++    {259u, 314u, 2u, 320, 400},
++    {319u, 382u, 3u, 320, 400},
++    {387u, 460u, 4u, 320, 400},
++    {489u, 612u, 5u, 320, 400},
++    {617u, 690u, 6u, 320, 400},
++    {751u, 837u, 7u, 320, 400},
++};
++const char* const kT3[] = {
++    "Meu nome \303\251 Keats Eichmann.",
++    "Voc\303\252 \303\251 o Crow, da fam\303\255lia Tonio.",
++    "Ou devo chamar voc\303\252 de 'Corvo Sangrento'?",
++    "N\303\243o lembro de j\303\241 ter ficado t\303\243o famoso.",
++    "N\303\243o vai ficar famoso me matando.",
++    "N\303\243o me interessa a fama. O que eu quero \303\251 a sua vida.",
++    "Por qu\303\252? O que eu tenho de t\303\243o especial?",
++    "Esse \303\251 o destino da nossa esp\303\251cie, Crow.",
++};
++
++const Entry kE4[] = {
++    {93u, 173u, 0u, 320, 400},
++    {217u, 242u, 1u, 320, 400},
++    {412u, 482u, 2u, 320, 400},
++    {490u, 557u, 3u, 320, 400},
++};
++const char* const kT4[] = {
++    "Certo, acho que chegou a hora de voc\303\252 morrer.",
++    "Droga.",
++    "O que foi isso? Algu\303\251m que voc\303\252 conhece?",
++    "N\303\243o, mas ele parecia me conhecer.",
++};
++
++const Entry kE5[] = {
++    {97u, 163u, 0u, 320, 400},
++    {187u, 238u, 1u, 320, 400},
++    {247u, 410u, 2u, 320, 400},
++    {482u, 567u, 3u, 320, 400},
++};
++const char* const kT5[] = {
++    "Nosso confronto final vai ser aqui?",
++    "Decepcionado, Crow?",
++    "Talvez eu esperasse demais de um covarde\342\200\246 de terno barato de g\303\242ngster.",
++    "Prefiro me considerar um realista.",
++};
++
++const Entry kE6[] = {
++    {174u, 253u, 0u, 320, 400},
++    {267u, 330u, 1u, 320, 400},
++    {339u, 430u, 2u, 320, 400},
++    {437u, 505u, 3u, 320, 400},
++    {523u, 719u, 4u, 320, 400},
++    {725u, 760u, 5u, 320, 400},
++    {775u, 889u, 6u, 320, 400},
++    {894u, 963u, 7u, 320, 400},
++    {968u, 1092u, 8u, 320, 400},
++    {1120u, 1152u, 9u, 320, 400},
++};
++const char* const kT6[] = {
++    "\303\232ltima chance. Algu\303\251m te contratou?",
++    "N\303\243o vou te contar.",
++    "Nem se eu der um tiro bem entre os seus olhos?",
++    "Como realista, voc\303\252 sabe o que vai acontecer.",
++    "Sim, eu sei. Mas n\303\243o sou covarde. Muito bem, vou te contar uma coisa.",
++    "Come\303\247a a falar.",
++    "Esse sangue que corre nas suas veias \303\251 o que te d\303\241 os poderes.",
++    "Outros o t\303\252m e conseguem senti-lo em voc\303\252.",
++    "Voc\303\252 vai matar at\303\251 o dia da sua morte\342\200\246 Pode fazer.",
++    "Adeus.",
++};
++
++const Entry kE7[] = {
++    {124u, 163u, 0u, 320, 400},
++    {176u, 347u, 1u, 320, 400},
++    {426u, 480u, 2u, 320, 400},
++    {489u, 584u, 3u, 320, 400},
++    {599u, 647u, 4u, 320, 400},
++    {653u, 778u, 5u, 320, 400},
++    {787u, 861u, 6u, 320, 400},
++    {882u, 1041u, 7u, 320, 400},
++    {1046u, 1167u, 8u, 320, 400},
++    {1176u, 1267u, 9u, 320, 400},
++};
++const char* const kT7[] = {
++    "Que diabo \303\251 isso?",
++    "Oi, estranho. Meu nome \303\251 Joe, mas pode me chamar de Rel\303\242mpago.",
++    "T\303\241 olhando o qu\303\252?",
++    "Te matar vai ser mais f\303\241cil do que eu...",
++    "Ha, lento demais.",
++    "Voc\303\252 \303\251 mesmo um Pistoleiro, amigo? Eu esperava um desafio.",
++    "Quem te contratou? A fam\303\255lia Rodrigo?",
++    "Hahaha. Voc\303\252 acha que eu teria como me sustentar trabalhando para eles?",
++    "Voc\303\252 nem merece meu tempo. E olha que eu sou bem r\303\241pido.",
++    "Ei, pessoal, matem esse ot\303\241rio.",
++};
++
++const Entry kE8[] = {
++    {14u, 70u, 0u, 320, 400},
++};
++const char* const kT8[] = {
++    "O que foi tudo aquilo?",
++};
++
++const Entry kE9[] = {
++    {41u, 126u, 0u, 320, 400},
++    {156u, 293u, 1u, 320, 400},
++    {297u, 390u, 2u, 320, 400},
++};
++const char* const kT9[] = {
++    "Finalmente descobri quem te contratou para me matar.",
++    "Bem, isso j\303\241 n\303\243o importa muito agora, importa?",
++    "Depois que voc\303\252 morrer, vou ficar com o seu sangue.",
++};
++
++const Entry kE10[] = {
++    {12u, 157u, 0u, 320, 400},
++    {202u, 317u, 1u, 320, 400},
++    {429u, 464u, 2u, 320, 400},
++    {774u, 814u, 3u, 320, 400},
++    {833u, 915u, 4u, 320, 400},
++    {929u, 967u, 5u, 320, 400},
++};
++const char* const kT10[] = {
++    "N\303\243o\342\200\246 o Rel\303\242mpago Joe n\303\243o vai cair como um ot\303\241rio.",
++    "Hora de usar o meu melhor truque. Olha isso!",
++    "Peguei!",
++    "Crow\342\200\246",
++    "\303\211\342\200\246 tenho uma coisa para te contar.",
++    "Eu tamb\303\251m\342\200\246",
++};
++
++const Entry kE11[] = {
++    {94u, 234u, 0u, 320, 400},
++    {264u, 318u, 1u, 320, 400},
++    {332u, 420u, 2u, 320, 400},
++    {451u, 576u, 3u, 320, 400},
++    {617u, 690u, 4u, 320, 400},
++    {695u, 763u, 5u, 320, 400},
++    {770u, 849u, 6u, 320, 400},
++    {854u, 916u, 7u, 320, 400},
++    {922u, 1012u, 8u, 320, 400},
++    {1015u, 1070u, 9u, 320, 400},
++    {1124u, 1222u, 10u, 320, 400},
++    {1235u, 1289u, 11u, 320, 400},
++    {1331u, 1378u, 12u, 320, 400},
++    {1429u, 1517u, 13u, 320, 400},
++};
++const char* const kT11[] = {
++    "Crow, n\303\243o fa\303\247a isso. Voc\303\252 n\303\243o consegue cuidar disso sozinho.",
++    "Voc\303\252 n\303\243o devia ter me seguido.",
++    "O Papai Tonio provavelmente j\303\241 sabe de n\303\263s.",
++    "N\303\243o posso te envolver nisso. Cad\303\252 o Judas?",
++    "Ele est\303\241 tentando tirar a gente do pa\303\255s.",
++    "\303\223timo, voc\303\252 e o Judas deviam ir embora.",
++    "Crow, voc\303\252 n\303\243o precisa ser um m\303\241rtir.",
++    "Pense em tudo o que a gente passou.",
++    "N\303\263s tr\303\252s fomos como uma fam\303\255lia nos \303\272ltimos tr\303\252s anos.",
++    "Isso n\303\243o significou nada para voc\303\252?",
++    "Vamos sair daqui. Juntos.",
++    "Droga, agora n\303\243o.",
++    "Hein!?",
++    "Isso vai ficar feio. Protejam-se!",
++};
++
++const Entry kE12[] = {
++    {130u, 259u, 0u, 320, 400},
++    {268u, 367u, 1u, 320, 400},
++    {403u, 503u, 2u, 320, 400},
++    {506u, 584u, 3u, 320, 400},
++    {595u, 686u, 4u, 320, 400},
++    {724u, 771u, 5u, 320, 400},
++    {778u, 814u, 6u, 320, 400},
++    {864u, 930u, 7u, 320, 400},
++    {949u, 990u, 8u, 320, 400},
++    {1001u, 1100u, 9u, 320, 400},
++    {1125u, 1199u, 10u, 320, 400},
++    {1212u, 1310u, 11u, 320, 400},
++    {1337u, 1432u, 12u, 320, 400},
++    {1498u, 1570u, 13u, 320, 400},
++};
++const char* const kT12[] = {
++    "N\303\243o se engane, Crow. Agora voc\303\252 est\303\241 mesmo morto.",
++    "Voc\303\252 sabia de mim o tempo todo. Por que me matar agora?",
++    "Eu precisava de voc\303\252. Era o melhor assassino que eu tinha.",
++    "Agora, voc\303\252 ficou poderoso demais.",
++    "Tenho que te eliminar antes que vire uma amea\303\247a de verdade.",
++    "Voc\303\252 sabe demais, Crow.",
++    "Voc\303\252 est\303\241 louco.",
++    "O poder subiu direto para a sua cabe\303\247a.",
++    "E o sangue?",
++    "Isso mesmo. O poder.",
++    "Voc\303\252 n\303\243o \303\251 o \303\272nico com o dom.",
++    "Eu tamb\303\251m tenho um pouco do sangue da sua m\303\243e.",
++    "Saia dessa cadeira para eu te colocar num caix\303\243o.",
++    "Estou retomando a minha vida.",
++};
++
++const Entry kE13[] = {
++    {211u, 381u, 0u, 320, 400},
++    {544u, 633u, 1u, 320, 400},
++    {681u, 835u, 2u, 320, 400},
++    {951u, 989u, 3u, 320, 400},
++    {1035u, 1126u, 4u, 320, 400},
++    {1208u, 1276u, 5u, 320, 400},
++    {1283u, 1402u, 6u, 320, 400},
++    {1407u, 1498u, 7u, 320, 400},
++    {1503u, 1585u, 8u, 320, 400},
++    {1637u, 1683u, 9u, 320, 400},
++    {1694u, 1744u, 10u, 320, 400},
++    {1749u, 1844u, 11u, 320, 400},
++    {1876u, 1995u, 12u, 320, 400},
++    {2062u, 2122u, 13u, 320, 400},
++    {2264u, 2400u, 14u, 320, 400},
++};
++const char* const kT13[] = {
++    "Desculpe, tinha que chegar a isso, mas preciso te matar.",
++    "Voc\303\252 n\303\243o parece surpreso. Como descobriu?",
++    "Papai Tonio. Ele vivia dizendo que havia um espi\303\243o nas nossas fileiras.",
++    "S\303\263 isso?",
++    "Nenhuma pessoa normal conseguiria ver o Rel\303\242mpago Joe se mover.",
++    "Eu n\303\243o podia deixar voc\303\252 morrer ali, Crow.",
++    "Nunca fui mais feliz do que quando a Keiko era minha garota e voc\303\252, meu amigo.",
++    "Houve momentos em que quase esqueci que eu era um Adormecido,",
++    "e desejei que aqueles dias durassem para sempre.",
++    "Adormecido?",
++    "Um traidor.",
++    "O homem que voc\303\252 conhece como Vittorio Lecantini n\303\243o existe.",
++    "Meus superiores descobriram sobre o Papai Tonio\342\200\246 e sobre voc\303\252 tamb\303\251m.",
++    "Voc\303\252 acha que consegue me matar?",
++    "Sim, consigo. Sempre fui melhor que voc\303\252.",
++};
++
++const Entry kE14[] = {
++    {82u, 204u, 0u, 320, 400},
++    {250u, 372u, 1u, 320, 400},
++    {1003u, 1080u, 2u, 320, 224},
++    {1117u, 1240u, 3u, 320, 224},
++    {1317u, 1440u, 4u, 320, 224},
++    {1459u, 1613u, 5u, 320, 224},
++    {1657u, 1873u, 6u, 320, 224},
++    {1909u, 2040u, 7u, 320, 224},
++};
++const char* const kT14[] = {
++    "Pare! Por\342\200\246 por que est\303\241 fazendo isso?",
++    "Judas\342\200\246 me responda\342\200\246 Judas!",
++    "N\303\243o lembro como sobrevivi.",
++    "S\303\263 lembro de rastejar pelo beco, sangrando.",
++    "Para fugir do Sindicato, corri para a Inglaterra.",
++    "Li sobre a morte da Keiko num jornal, num hotel barato.",
++    "Era s\303\263 uma mat\303\251ria comum sobre como uma v\303\255tima inocente foi pega no fogo cruzado entre gangues rivais.",
++    "N\303\243o havia mais nada sobre isso no jornal no dia seguinte.",
++};
++
++const Entry kE15[] = {
++    {23u, 37u, 0u, 320, 400},
++    {121u, 148u, 1u, 320, 400},
++    {179u, 226u, 2u, 320, 400},
++    {242u, 299u, 3u, 320, 400},
++    {305u, 364u, 4u, 320, 400},
++    {368u, 442u, 5u, 320, 400},
++    {446u, 489u, 6u, 320, 400},
++    {505u, 626u, 7u, 320, 400},
++    {665u, 795u, 8u, 320, 400},
++};
++const char* const kT15[] = {
++    "Sim...",
++    "Voc\303\252 est\303\241 bem?",
++    "Sim, t\303\264 bem. Acho.",
++    "Foi muito dif\303\255cil reunir provas,",
++    "com todo aquele tiroteio l\303\241 dentro.",
++    "N\303\243o se preocupe, o Mizuguchi j\303\241 cuidou disso.",
++    "Hein? O que voc\303\252 quer dizer?",
++    "Aaaah!!! Aquilo foi um teste! Ent\303\243o eu t\303\264 dentro, n\303\251?!",
++    "Certo, agora eu posso ir nas miss\303\265es e tudo mais, n\303\251? N\303\251?",
++};
++
++const Entry kE16[] = {
++    {275u, 398u, 0u, 320, 400},
++    {402u, 455u, 1u, 320, 400},
++    {464u, 570u, 2u, 320, 400},
++    {635u, 750u, 3u, 320, 400},
++    {758u, 843u, 4u, 320, 400},
++    {925u, 1020u, 5u, 320, 400},
++    {1169u, 1243u, 6u, 320, 400},
++    {1253u, 1340u, 7u, 320, 400},
++};
++const char* const kT16[] = {
++    "O que\342\200\246 o que \303\251 isso? N\303\243o tem ningu\303\251m aqui\342\200\246",
++    "\303\211 porque \303\251 uma armadilha.",
++    "Como voc\303\252 est\303\241 certa. E voc\303\252 caiu direto nela.",
++    "Prazer em conhec\303\252-lo. Pode me chamar de Shirasagi. hmmhmmhmm",
++    "Voc\303\252 \303\251 bom de tiro, mas n\303\243o \303\251 muito esperto.",
++    "Calma, n\303\243o vou te matar.",
++    "O John vai te matar.",
++    "A ponte. Esteja l\303\241.",
++};
++
++const Entry kE17[] = {
++    {1u, 85u, 0u, 320, 400},
++    {154u, 254u, 1u, 320, 400},
++    {258u, 418u, 2u, 320, 400},
++    {736u, 900u, 3u, 320, 400},
++    {960u, 1066u, 4u, 320, 400},
++    {1079u, 1170u, 5u, 320, 400},
++    {1205u, 1259u, 6u, 320, 400},
++    {1267u, 1360u, 7u, 320, 400},
++    {1365u, 1432u, 8u, 320, 400},
++};
++const char* const kT17[] = {
++    "H\303\243\342\200\246 Urgh\342\200\246\342\200\246\342\200\246",
++    "Preciso admitir, foi bem impressionante.",
++    "Desculpe\342\200\246 por favor\342\200\246 me d\303\252 mais uma chance.",
++    "Estou come\303\247ando a gostar de voc\303\252. E do seu sangue\342\200\246 cheira t\303\243o bem.",
++    "Mas vamos cuidar disso na pr\303\263xima vez que nos encontrarmos, sim?",
++    "Podemos nos encontrar num lugar mais \303\255ntimo.",
++    "Eu devia te matar agora.",
++    "N\303\263s dois sabemos que o seu senso deturpado de justi\303\247a",
++    "n\303\243o vai deixar voc\303\252 atirar nas costas de uma mulher.",
++};
++
++const Entry kE18[] = {
++    {125u, 245u, 0u, 320, 400},
++    {275u, 405u, 1u, 320, 400},
++    {412u, 487u, 2u, 320, 400},
++    {493u, 597u, 3u, 320, 400},
++    {602u, 653u, 4u, 320, 400},
++    {659u, 725u, 5u, 320, 400},
++};
++const char* const kT18[] = {
++    "Certo, est\303\241 tudo pronto. Vamos ver do que essa coisa \303\251 capaz.",
++    "Ok, Drag\303\243o, este \303\251 um Sistema Linear em Tempo Real.",
++    "Posso modificar qualquer coisa.",
++    "A IA, as t\303\241ticas de combate, a armadura deles\342\200\246",
++    "Ent\303\243o quantos voc\303\252 quer?",
++    "Me d\303\241 um trem cheio deles.",
++};
++
++const Entry kE19[] = {
++    {92u, 205u, 0u, 320, 400},
++    {235u, 309u, 1u, 320, 400},
++    {313u, 360u, 2u, 320, 400},
++    {391u, 505u, 3u, 320, 400},
++    {520u, 591u, 4u, 320, 400},
++    {648u, 685u, 5u, 320, 400},
++    {700u, 780u, 6u, 320, 400},
++    {798u, 835u, 7u, 320, 400},
++    {861u, 925u, 8u, 320, 400},
++    {931u, 1033u, 9u, 320, 400},
++    {1095u, 1175u, 10u, 320, 400},
++};
++const char* const kT19[] = {
++    "\303\211 isso. Tem um ex\303\251rcito esperando por n\303\263s l\303\241 dentro.",
++    "Talvez a gente devesse voltar depois.",
++    "Bobagem.",
++    "O Tao do Drag\303\243o tem uma metodologia para esse tipo de situa\303\247\303\243o.",
++    "Ah! Voc\303\252 quer dizer entrar de fininho?",
++    "Matar todo mundo.",
++    "Drag\303\243o, ei, voc\303\252 precisa de uma arma!",
++    "Deixa ele ir.",
++    "Crow!",
++    "Sou o \303\272nico deste grupo que n\303\243o \303\251 completamente louco?!",
++    "Tenho que parar o Drag\303\243o antes que ele se mate.",
++};
++
++const Entry kE20[] = {
++    {83u, 145u, 0u, 320, 400},
++    {212u, 293u, 1u, 320, 400},
++    {381u, 450u, 2u, 320, 400},
++    {680u, 745u, 3u, 320, 400},
++    {749u, 842u, 4u, 320, 400},
++    {848u, 905u, 5u, 320, 400},
++    {994u, 1071u, 6u, 320, 400},
++};
++const char* const kT20[] = {
++    "Aaaah\342\200\246",
++    "\303\211\342\200\246 \303\251 isso que voc\303\252 ganha...",
++    "Quando cruza o caminho de um Drag\303\243o!",
++    "Isso foi muito esperto.",
++    "Voc\303\252 j\303\241 pensou por um segundo que, se matasse todos eles,",
++    "n\303\243o sobraria ningu\303\251m para interrogar?",
++    "H\303\243, n\303\243o.",
++};
++
++const Entry kE21[] = {
++    {163u, 231u, 0u, 320, 400},
++    {243u, 335u, 1u, 320, 400},
++    {340u, 426u, 2u, 320, 400},
++    {463u, 517u, 3u, 320, 400},
++    {523u, 581u, 4u, 320, 400},
++    {585u, 632u, 5u, 320, 400},
++    {637u, 748u, 6u, 320, 400},
++    {753u, 849u, 7u, 320, 400},
++    {854u, 943u, 8u, 320, 400},
++    {948u, 1047u, 9u, 320, 400},
++    {1062u, 1127u, 10u, 320, 400},
++    {1133u, 1288u, 11u, 320, 400},
++    {1293u, 1393u, 12u, 320, 400},
++    {1410u, 1487u, 13u, 320, 400},
++};
++const char* const kT21[] = {
++    "Bem-vindo, Crow.",
++    "Esta noite, vou me banquete com o seu sangue.",
++    "E os seus poderes ser\303\243o meus.",
++    "Escuta aqui, seu maluco!",
++    "Qual \303\251 a sua com o sangue, afinal?",
++    "Por que voc\303\252 \303\251 t\303\243o obcecado por ele?",
++    "Colete o sangue dos Pistoleiros e voc\303\252 coletar\303\241 o poder deles.",
++    "Com o tempo, ter\303\241 poderes que rivalizam com os de um deus.",
++    "\303\211 isso que nos leva a matar e continuar matando.",
++    "Voc\303\252 matou meu pai por causa das suas fantasias delirantes!?",
++    "Vou te matar por isso!",
++    "Bem, eu n\303\243o sabia que os poderes do seu pai passariam para voc\303\252.",
++    "Tamb\303\251m vou ficar com o seu sangue.",
++    "Eu pego voc\303\252 primeiro.",
++};
++
++const Entry kE22[] = {
++    {53u, 181u, 0u, 320, 400},
++    {185u, 270u, 1u, 320, 400},
++    {274u, 352u, 2u, 320, 400},
++    {356u, 442u, 3u, 320, 400},
++    {706u, 785u, 4u, 320, 400},
++    {796u, 846u, 5u, 320, 400},
++    {893u, 1017u, 6u, 320, 400},
++    {1023u, 1169u, 7u, 320, 400},
++    {1173u, 1276u, 8u, 320, 400},
++    {1380u, 1495u, 9u, 320, 400},
++    {1500u, 1576u, 10u, 320, 400},
++    {1722u, 1795u, 11u, 320, 400},
++};
++const char* const kT22[] = {
++    "N\303\243o\342\200\246 n\303\243o pode ser\342\200\246 estou morrendo\342\200\246",
++    "Voc\303\252 fica bem mais humilde quando est\303\241 ca\303\255do no ch\303\243o sangrando.",
++    "\303\211 uma melhora, mas voc\303\252 ainda precisa morrer.",
++    "N\303\243o, por favor, n\303\243o\342\200\246",
++    "Faz tempo, Crow.",
++    "Judas!",
++    "Achei que fosse s\303\263 mais um assassinato de rotina.",
++    "Achar uma garota, dar um tiro na cabe\303\247a dela\342\200\246 Mas nunca esperei te encontrar aqui.",
++    "Parece que as coisas est\303\243o ficando interessantes.",
++    "Parece que tem um Pistoleiro a menos para se preocupar.",
++    "At\303\251 mais, Crow.",
++    "Espera! Judas!",
++};
++
++const Entry kE23[] = {
++    {83u, 177u, 0u, 320, 400},
++    {191u, 247u, 1u, 320, 400},
++    {345u, 412u, 2u, 320, 400},
++    {426u, 525u, 3u, 320, 400},
++    {711u, 790u, 4u, 320, 400},
++    {825u, 891u, 5u, 320, 400},
++    {979u, 1062u, 6u, 320, 400},
++    {1066u, 1122u, 7u, 320, 400},
++    {1145u, 1189u, 8u, 320, 400},
++    {1192u, 1279u, 9u, 320, 400},
++    {1284u, 1359u, 10u, 320, 400},
++    {1363u, 1403u, 11u, 320, 400},
++    {1405u, 1417u, 12u, 320, 400},
++    {1498u, 1537u, 13u, 320, 400},
++    {1545u, 1689u, 14u, 320, 400},
++    {1696u, 1787u, 15u, 320, 400},
++    {1795u, 1885u, 16u, 320, 400},
++    {1961u, 2085u, 17u, 320, 400},
++    {2108u, 2210u, 18u, 320, 400},
++    {2290u, 2414u, 19u, 320, 400},
++    {2425u, 2530u, 20u, 320, 400},
++    {2585u, 2732u, 21u, 320, 400},
++    {2741u, 2856u, 22u, 320, 400},
++    {2859u, 2936u, 23u, 320, 400},
++    {2939u, 3024u, 24u, 320, 400},
++    {3120u, 3155u, 25u, 320, 400},
++    {3210u, 3255u, 26u, 320, 400},
++    {3327u, 3435u, 27u, 320, 400},
++};
++const char* const kT23[] = {
++    "Crow, espera\342\200\246 Aquele era o Judas, n\303\251?",
++    "O Pistoleiro que quase te matou\342\200\246",
++    "Olha, vamos sair daqui.",
++    "Toda essa hist\303\263ria de Pistoleiros se matando\342\200\246",
++    "Esta \303\251 a \303\272nica vida que posso viver agora.",
++    "N\303\243o se preocupe, vou pensar em alguma coisa.",
++    "Quando nos conhecemos, na esquina,",
++    "voc\303\252 foi o \303\272nico disposto a ajudar\342\200\246",
++    "desde ent\303\243o...",
++    "Esperei poder te ajudar tamb\303\251m algum dia.",
++    "Ent\303\243o, por favor\342\200\246",
++    "Ningu\303\251m pode me ajudar.",
++    "H\303\243\342\200\246",
++    "Isso mesmo.",
++    "Voc\303\252 pode tentar fugir, mas um dos nossos sempre vai te encontrar.",
++    "Matar est\303\241 no sangue que corre nas nossas veias.",
++    "A morte \303\251 a \303\272nica sa\303\255da para n\303\263s.",
++    "Faz 5 anos. Voc\303\252 est\303\241 diferente.",
++    "5 anos. Voc\303\252 n\303\243o mudou nada.",
++    "Nesses \303\272ltimos 5 anos, houve uma coisa que nunca consegui entender.",
++    "Como voc\303\252 p\303\264de matar a Keiko? Ela te amava.",
++    "Keiko\342\200\246 Keiko... Ha ha ha ha ha ha ha!",
++    "Nem o amor resiste ao poder absoluto.",
++    "Tudo o que eu queria naquele dia era o seu sangue.",
++    "Ela nunca devia ter se metido no caminho.",
++    "Nunca\342\200\246",
++    "Eu vou te matar.",
++    "\303\211, voc\303\252 foi muito bem na primeira vez que lutamos.",
++};
++
++const Entry kE24[] = {
++    {173u, 215u, 0u, 320, 400},
++};
++const char* const kT24[] = {
++    "Vamos jogar.",
++};
++
++const Entry kE25[] = {
++    {111u, 175u, 0u, 320, 400},
++};
++const char* const kT25[] = {
++    "Mizuguchi, cad\303\252 voc\303\252?",
++};
++
++const Entry kE26[] = {
++    {43u, 100u, 0u, 320, 400},
++    {189u, 230u, 1u, 320, 400},
++    {423u, 477u, 2u, 320, 400},
++    {486u, 580u, 3u, 320, 400},
++    {595u, 709u, 4u, 320, 400},
++    {757u, 858u, 5u, 320, 400},
++    {956u, 1066u, 6u, 320, 400},
++    {1072u, 1205u, 7u, 320, 400},
++    {1258u, 1324u, 8u, 320, 400},
++    {1329u, 1424u, 9u, 320, 400},
++    {1509u, 1640u, 10u, 320, 400},
++    {1702u, 1804u, 11u, 320, 400},
++    {1808u, 1893u, 12u, 320, 400},
++    {1971u, 2033u, 13u, 320, 400},
++    {2059u, 2142u, 14u, 320, 400},
++    {2146u, 2295u, 15u, 320, 400},
++    {2314u, 2502u, 16u, 320, 400},
++    {2608u, 2730u, 17u, 320, 400},
++    {2809u, 2916u, 18u, 320, 400},
++};
++const char* const kT26[] = {
++    "Talvez ele j\303\241 tenha ido embora.",
++    "Olha!",
++    "Me desculpe...",
++    "Tentei ter certeza de que n\303\243o estava sendo seguido...",
++    "Afinal\342\200\246 sou s\303\263 uma pessoa comum\342\200\246",
++    "Mizuguchi, voc\303\252 est\303\241 muito ferido...",
++    "Crow\342\200\246 cuidei de tudo.",
++    "Passaporte falso, passagem de avi\303\243o, est\303\243o num arm\303\241rio.",
++    "A chave est\303\241 bem\342\200\246",
++    "Tamb\303\251m arrumei um esconderijo para voc\303\252,",
++    "a 20 quil\303\264metros a oeste de Coventry.",
++    "Dizem que \303\251 um lugar bem bonito\342\200\246",
++    "Ei\342\200\246 poupe as for\303\247as\342\200\246",
++    "\303\211 tarde demais para mim.",
++    "Crow, o cara que fez isso deixou uma mensagem.",
++    "Ele disse que voc\303\252 saberia onde encontr\303\241-lo e que estaria esperando.",
++    "Desculpe, mas s\303\263 posso te contar isso.",
++    "Obrigado, Mizuguchi\342\200\246 Obrigado por tudo\342\200\246",
++    "Queria\342\200\246 poder ir com voc\303\252\342\200\246",
++};
++
++const Entry kE27[] = {
++    {27u, 138u, 0u, 320, 400},
++    {160u, 265u, 1u, 320, 400},
++    {302u, 383u, 2u, 320, 400},
++    {438u, 545u, 3u, 320, 400},
++    {562u, 646u, 4u, 320, 400},
++    {650u, 712u, 5u, 320, 400},
++    {720u, 769u, 6u, 320, 400},
++    {783u, 906u, 7u, 320, 400},
++    {902u, 980u, 8u, 320, 400},
++};
++const char* const kT27[] = {
++    "Desculpe\342\200\246 mas ningu\303\251m vai a lugar nenhum.",
++    "Judas e Crow t\303\252m motivos de sobra para se matar...",
++    "Mas voc\303\252s s\303\243o s\303\263 pontas soltas.",
++    "Sai fora. N\303\243o temos motivo para lutar.",
++    "O Crow nem est\303\241 aqui, ent\303\243o qual \303\251 o seu problema?",
++    "heh heh\342\200\246",
++    "O que tem tanta gra\303\247a?",
++    "Parece que estamos em lados opostos de uma vingan\303\247a brutal.",
++    "Isso j\303\241 \303\251 motivo suficiente para eu te matar.",
++};
++
++const Entry kE28[] = {
++    {27u, 138u, 0u, 320, 400},
++    {160u, 262u, 1u, 320, 400},
++    {302u, 379u, 2u, 320, 400},
++    {438u, 543u, 3u, 320, 400},
++    {562u, 646u, 4u, 320, 400},
++    {650u, 710u, 5u, 320, 400},
++    {720u, 772u, 6u, 320, 400},
++    {783u, 906u, 7u, 320, 400},
++    {902u, 983u, 8u, 320, 400},
++};
++const char* const kT28[] = {
++    "Desculpe\342\200\246 mas ningu\303\251m vai a lugar nenhum.",
++    "Judas e Crow t\303\252m motivos de sobra para se matar...",
++    "Mas voc\303\252s s\303\243o s\303\263 pontas soltas.",
++    "Sai fora. N\303\243o temos motivo para lutar.",
++    "O Crow nem est\303\241 aqui, ent\303\243o qual \303\251 o seu problema?",
++    "heh heh\342\200\246",
++    "O que tem tanta gra\303\247a?",
++    "Parece que estamos em lados opostos de uma vingan\303\247a brutal.",
++    "Isso j\303\241 \303\251 motivo suficiente para eu te matar.",
++};
++
++const Entry kE29[] = {
++    {114u, 151u, 0u, 320, 400},
++    {212u, 291u, 1u, 320, 400},
++    {376u, 417u, 2u, 320, 400},
++    {439u, 566u, 3u, 320, 400},
++    {614u, 727u, 4u, 320, 400},
++    {892u, 1072u, 5u, 320, 400},
++    {1106u, 1210u, 6u, 320, 400},
++};
++const char* const kT29[] = {
++    "Desculpe.",
++    "Mas voc\303\252 tem uns problemas bem s\303\251rios.",
++    "Acabe comigo.",
++    "E pegue o meu sangue. \303\211 assim que os Adormecidos fazem.",
++    "N\303\243o podemos fugir do que somos. Nosso sangue nos domina.",
++    "Tolo\342\200\246 voc\303\252 sabe que eu vou atr\303\241s de voc\303\252 quando me recuperar.",
++    "Talvez. Mas isso \303\251 problema seu.",
++};
++
++const Entry kE30[] = {
++    {139u, 220u, 0u, 320, 400},
++    {234u, 310u, 1u, 320, 400},
++    {366u, 410u, 2u, 320, 400},
++    {425u, 556u, 3u, 320, 400},
++    {577u, 704u, 4u, 320, 400},
++    {722u, 814u, 5u, 320, 400},
++    {818u, 943u, 6u, 320, 400},
++    {1006u, 1049u, 7u, 320, 400},
++    {1054u, 1163u, 8u, 320, 400},
++    {1232u, 1283u, 9u, 320, 400},
++};
++const char* const kT30[] = {
++    "Desculpe\342\200\246 tenho uma promessa a cumprir.",
++    "N\303\243o posso deixar voc\303\252 encostar um dedo na dama.",
++    "Acabe comigo.",
++    "E pegue o meu sangue. \303\211 assim que os Adormecidos fazem.",
++    "N\303\243o podemos fugir do que somos. Nosso sangue nos domina.",
++    "Ah, n\303\243o entendo nada disso.",
++    "Essa hist\303\263ria de Pistoleiros lutando entre si, digo.",
++    "Voc\303\252 precisa admitir...",
++    "\303\211 bem legal lutar por algu\303\251m que voc\303\252 realmente ama.",
++    "H\303\241 alguma honra nisso.",
++};
++
++const Entry kE31[] = {
++    {147u, 204u, 0u, 320, 400},
++    {207u, 283u, 1u, 320, 400},
++    {303u, 370u, 2u, 320, 400},
++    {409u, 576u, 3u, 320, 400},
++    {581u, 715u, 4u, 320, 400},
++    {803u, 862u, 5u, 320, 400},
++    {887u, 1017u, 6u, 320, 400},
++    {1020u, 1075u, 7u, 320, 400},
++    {1164u, 1273u, 8u, 320, 400},
++    {1305u, 1380u, 9u, 320, 400},
++};
++const char* const kT31[] = {
++    "Por que voc\303\252 veio sozinho?",
++    "Heh, gan\303\242ncia, eu acho.",
++    "Quer dizer que voc\303\252 n\303\243o \303\251 um Adormecido?",
++    "Segui o Judas por anos. Ele era obcecado por encontrar o Crow.",
++    "Era revoltante ouvir ele tagarelar o tempo todo.",
++    "O que voc\303\252 ganhava com isso?",
++    "Eu s\303\263 queria o sangue e acabei ficando obcecado.",
++    "Eu queria poder.",
++    "Seu tolo. Por que n\303\243o me mata?",
++    "Eu s\303\263 mato Adormecidos.",
++};
++
++const Entry kE32[] = {
++    {540u, 588u, 0u, 320, 400},
++    {770u, 800u, 1u, 320, 400},
++    {974u, 1050u, 2u, 320, 400},
++    {1114u, 1148u, 3u, 320, 400},
++};
++const char* const kT32[] = {
++    "Ent\303\243o voc\303\252 veio.",
++    "\303\211.",
++    "Ent\303\243o, vamos nos matar?",
++    "Vamos nessa.",
++};
++
++
++const Entry kE34[] = {
++    {334u, 408u, 0u, 320, 400},
++    {411u, 575u, 1u, 320, 400},
++};
++const char* const kT34[] = {
++    "Crow, antes que eu morra...",
++    "\342\200\246saiba que a Keiko\342\200\246 foi a \303\272nica coisa... que eu realmente amei neste mundo.",
++};
++
++const Entry kE35[] = {
++    {54u, 120u, 0u, 320, 400},
++    {130u, 295u, 1u, 320, 400},
++};
++const char* const kT35[] = {
++    "Crow, antes que eu morra...",
++    "\342\200\246saiba que a Keiko\342\200\246 foi a \303\272nica coisa... que eu realmente amei neste mundo.",
++};
++
++const Entry kE36[] = {
++    {61u, 95u, 0u, 320, 400},
++};
++const char* const kT36[] = {
++    "Isso \303\251\342\200\246",
++};
++
++const Entry kE37[] = {
++    {199u, 242u, 0u, 320, 400},
++    {342u, 460u, 1u, 320, 400},
++};
++const char* const kT37[] = {
++    "Foi ela que fez tudo isso?",
++    "Ora, ora, se n\303\243o \303\251 o famoso Corvo Sangrento...",
++};
++
++const Entry kE38[] = {
++    {112u, 159u, 0u, 320, 400},
++    {163u, 316u, 1u, 320, 400},
++    {472u, 597u, 2u, 320, 400},
++    {626u, 731u, 3u, 320, 400},
++    {736u, 877u, 4u, 320, 400},
++    {881u, 990u, 5u, 320, 400},
++};
++const char* const kT38[] = {
++    "Voc\303\252 est\303\241 bem?",
++    "N\303\243o\342\200\246 eu vacilei. Havia mais de um alvo\342\200\246",
++    "Ora, ora, ora, parece que temos novos clientes.",
++    "Esse rosto\342\200\246 eu j\303\241 vi esse rosto\342\200\246\342\200\246\342\200\246",
++    "Mas \303\251 claro, Corvo Sangrento, o homem no topo da minha lista de alvos.",
++    "Nada pessoal, mas vou ter que acabar com ele eu mesmo.",
++};
++
++const Entry kE39[] = {
++    {7440u, 7560u, 0u, 320, 224},
++    {7620u, 7701u, 1u, 320, 224},
++    {7803u, 7920u, 2u, 320, 224},
++    {7953u, 8064u, 3u, 320, 224},
++    {8121u, 8202u, 4u, 320, 224},
++    {8274u, 8376u, 5u, 320, 224},
++    {8397u, 8454u, 6u, 320, 224},
++    {8481u, 8568u, 7u, 320, 224},
++    {8712u, 8817u, 8u, 320, 224},
++    {8889u, 9075u, 9u, 320, 224},
++    {9171u, 9234u, 10u, 320, 224},
++    {9450u, 9477u, 11u, 320, 224},
++};
++const char* const kT39[] = {
++    "Passo os meus dias escondido no ref\303\272gio, no interior da Inglaterra.",
++    "O Mizuguchi tinha raz\303\243o. \303\211 lindo.",
++    "Esta hist\303\263ria pode ter acabado, mas a vida continua.",
++    "As palavras do Crow\342\200\246 ainda ecoam na minha mente.",
++    "\"Esta \303\251 a \303\272nica vida que posso viver agora.\"",
++    "O caminho do Pistoleiro \303\251 ca\303\247ar, lutar e morrer.",
++    "Sei que est\303\243o me procurando e que um dia v\303\243o me encontrar.",
++    "At\303\251 l\303\241, vou viver cada dia como se fosse o \303\272ltimo.",
++    "O c\303\251u est\303\241 ficando mais escuro. Parece que vai chover logo.",
++    "Gosto da chuva. Gosto de pensar que ela pode lavar todo o Sangue dos Pistoleiros e o mundo pode voltar a ser como era.",
++    "Preciso ir... algu\303\251m est\303\241 vindo.",
++    "Bem-vindo para casa, Crow.",
++};
++
++const Entry kE40[] = {
++    {7440u, 7560u, 0u, 320, 224},
++    {7620u, 7701u, 1u, 320, 224},
++    {7803u, 7920u, 2u, 320, 224},
++    {7953u, 8064u, 3u, 320, 224},
++    {8121u, 8202u, 4u, 320, 224},
++    {8274u, 8376u, 5u, 320, 224},
++    {8397u, 8454u, 6u, 320, 224},
++    {8481u, 8568u, 7u, 320, 224},
++    {8712u, 8817u, 8u, 320, 224},
++    {8889u, 9075u, 9u, 320, 224},
++    {9171u, 9234u, 10u, 320, 224},
++};
++const char* const kT40[] = {
++    "Passo os meus dias escondido no ref\303\272gio, no interior da Inglaterra.",
++    "O Mizuguchi tinha raz\303\243o. \303\211 lindo.",
++    "Esta hist\303\263ria pode ter acabado, mas a vida continua.",
++    "As palavras do Crow\342\200\246 ainda ecoam na minha mente.",
++    "\"Esta \303\251 a \303\272nica vida que posso viver agora.\"",
++    "O caminho do Pistoleiro \303\251 ca\303\247ar, lutar e morrer.",
++    "Sei que est\303\243o me procurando e que um dia v\303\243o me encontrar.",
++    "At\303\251 l\303\241, vou viver cada dia como se fosse o \303\272ltimo.",
++    "O c\303\251u est\303\241 ficando mais escuro. Parece que vai chover logo.",
++    "Gosto da chuva. Gosto de pensar que ela pode lavar todo o Sangue dos Pistoleiros e o mundo pode voltar a ser como era.",
++    "Preciso ir... algu\303\251m est\303\241 vindo.",
++};
++
++const Block kBlocks[41] = {
++    {kE0, 4, kT0, 4}, // sub 1: 
++    {kE1, 9, kT1, 9}, // sub 2: 
++    {kE2, 4, kT2, 4}, // sub 3: 
++    {kE3, 8, kT3, 8}, // sub 4: 
++    {kE4, 4, kT4, 4}, // sub 5: 
++    {kE5, 4, kT5, 4}, // sub 6: 
++    {kE6, 10, kT6, 10}, // sub 7: 
++    {kE7, 10, kT7, 10}, // sub 8: 
++    {kE8, 1, kT8, 1}, // sub 9: 
++    {kE9, 3, kT9, 3}, // sub 10: 
++    {kE10, 6, kT10, 6}, // sub 11: 
++    {kE11, 14, kT11, 14}, // sub 12: 
++    {kE12, 14, kT12, 14}, // sub 13: 
++    {kE13, 15, kT13, 15}, // sub 14: 
++    {kE14, 8, kT14, 8}, // sub 15: 
++    {kE15, 9, kT15, 9}, // sub 16: 
++    {kE16, 8, kT16, 8}, // sub 17: 
++    {kE17, 9, kT17, 9}, // sub 18: 
++    {kE18, 6, kT18, 6}, // sub 19: 
++    {kE19, 11, kT19, 11}, // sub 20: 
++    {kE20, 7, kT20, 7}, // sub 21: 
++    {kE21, 14, kT21, 14}, // sub 22: 
++    {kE22, 12, kT22, 12}, // sub 23: 
++    {kE23, 28, kT23, 28}, // sub 24: 
++    {kE24, 1, kT24, 1}, // sub 25: 
++    {kE25, 1, kT25, 1}, // sub 26: 
++    {kE26, 19, kT26, 19}, // sub 27: 
++    {kE27, 9, kT27, 9}, // sub 28: 
++    {kE28, 9, kT28, 9}, // sub 29: 
++    {kE29, 7, kT29, 7}, // sub 30: 
++    {kE30, 10, kT30, 10}, // sub 31: 
++    {kE31, 10, kT31, 10}, // sub 32: 
++    {kE32, 4, kT32, 4}, // sub 33: 
++    {nullptr, 0, nullptr, 0}, // sub 34: 
++    {kE34, 2, kT34, 2}, // sub 35: 
++    {kE35, 2, kT35, 2}, // sub 36: 
++    {kE36, 1, kT36, 1}, // sub 37: 
++    {kE37, 2, kT37, 2}, // sub 38: 
++    {kE38, 6, kT38, 6}, // sub 39: 
++    {kE39, 12, kT39, 12}, // sub 40: 
++    {kE40, 11, kT40, 11}, // sub 41: 
++};
++
++const int kMovieSub[46] = {
++    0, 0, 0, 40, 41, 1, 2, 3, 4, 5,
++    6, 7, 8, 9, 10, 11, 12, 0, 13, 0,
++    14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
++    24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
++    34, 35, 36, 37, 38, 39,
++};
++
++} // namespace
++
++int block_for_movie(int movie_index) {
++    if (movie_index < 0 || movie_index >= 46) return 0;
++    return kMovieSub[movie_index];
++}
++
++Block block(std::uint32_t sub_number) {
++    if (sub_number < 1 || sub_number > 41) return Block{nullptr, 0, nullptr, 0};
++    return kBlocks[sub_number - 1];
++}
++
++} // namespace ps2::film::subs
+diff --git a/runtime/src/film_subs.hpp b/runtime/src/film_subs.hpp
+new file mode 100644
+index 0000000..7d27603
+--- /dev/null
++++ b/runtime/src/film_subs.hpp
+@@ -0,0 +1,31 @@
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++
++namespace ps2::film::subs {
++
++// Uma entrada de legenda do formato MSP_0000: quadros de inicio/fim (base 30 fps do
++// formato), indice do texto no bloco, e ancora (x, y) no espaco 640x448 do jogo.
++struct Entry {
++    std::uint32_t start_frame;
++    std::uint32_t end_frame;
++    std::uint16_t text_index;
++    std::int16_t x;
++    std::int16_t y;
++};
++
++struct Block {
++    const Entry *entries;
++    std::size_t entry_count;
++    const char *const *texts;
++    std::size_t text_count;
++};
++
++// Numero do bloco de legendas (1..41; 0 = nenhum) de um filme da tabela de 46 entradas.
++int block_for_movie(int movie_index);
++
++// Bloco 1..41 (os bundles do jogo usam "sub" = 1..41).
++Block block(std::uint32_t sub_number);
++
++}  // namespace ps2::film::subs
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index a1d0902..0401d20 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -2240,8 +2240,18 @@ static struct {
+     std::uint32_t width = 0, height = 0;
+ } g_window;
+ 
++// BulletsRecomp: size of the window for the film player (read on the emulation thread, written on the window's).
++static std::atomic<std::uint32_t> g_window_width{0}, g_window_height{0};
++
++void window_size(std::uint32_t &width, std::uint32_t &height) {
++    width = g_window_width.load(std::memory_order_relaxed);
++    height = g_window_height.load(std::memory_order_relaxed);
++}
++
+ bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height) {
+     g_window = {true, kind, display, window, surface, selector, width, height};
++    g_window_width.store(width, std::memory_order_relaxed);
++    g_window_height.store(height, std::memory_order_relaxed);
+     if (backend_on() && g_backend.load()->set_window(kind, display, window, surface, width, height) && backend()) return true;
+     if (backend_on()) return false;
+ #ifdef PS2_GPU
+@@ -2256,6 +2266,8 @@ bool attach_window(int kind, void *display, std::uint64_t window, void *surface,
+ 
+ void resize_window(std::uint32_t width, std::uint32_t height) {
+     g_window.width = width, g_window.height = height;
++    g_window_width.store(width, std::memory_order_relaxed);
++    g_window_height.store(height, std::memory_order_relaxed);
+     if (const Backend *b = backend()) {
+         b->resize_window(width, height);
+         return;
+diff --git a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
+index 95174e5..8ed9349 100644
+--- a/runtime/src/gs/gs.hpp
++++ b/runtime/src/gs/gs.hpp
+@@ -128,6 +128,8 @@ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uin
+ bool copy_frame(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+ bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height);
+ void resize_window(std::uint32_t width, std::uint32_t height);
++// Last known size of the window's drawable, in pixels (0, 0 before it is known): the film player fits its overlay to it.
++void window_size(std::uint32_t &width, std::uint32_t &height);
+ bool present();
+ bool present(const DisplayRegs &regs);
+ void start_thread();
+diff --git a/runtime/src/iop/spu2.cpp b/runtime/src/iop/spu2.cpp
+index 57ac1ff..a5cf73b 100644
+--- a/runtime/src/iop/spu2.cpp
++++ b/runtime/src/iop/spu2.cpp
+@@ -5,6 +5,7 @@
+ #include "kernel.hpp"
+ #include "spu2_gauss.hpp"
+ #include "../load_stats.hpp"
++#include "ps2/film.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/snapshot.hpp"
+ 
+@@ -970,6 +971,9 @@ void tick() {
+         g_last_tick = kernel::now();
+     }
+     if (output && !g_output_suppressed) {
++        // BulletsRecomp: o audio dos filmes .PSS (player nativo, runtime/src/film.cpp) entra aqui: soma o PCM do filme
++        // no lote e usa os quadros emitidos como relogio do filme.
++        film::audio_mix(out, kBatch);
+         g_chip_wav.write(out, kBatch);
+         g_out_wav.write(out, kBatch);
+         if (g_sink) g_sink(out, kBatch);
+diff --git a/runtime/src/kernel.cpp b/runtime/src/kernel.cpp
+index 3a68350..8821ebd 100644
+--- a/runtime/src/kernel.cpp
++++ b/runtime/src/kernel.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include "ps2/state.hpp"
+ #include "ps2/disc.hpp"
++#include "ps2/film.hpp"
+ #include "ps2/pace.hpp"
+ #include "ipu/ipu.hpp"
+ #include "ps2/crash.hpp"
+@@ -1397,6 +1398,15 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
+             return;
+         }
+     }
++    // BulletsRecomp: gateway HLE do player nativo de filmes (runtime/src/film.cpp). Os stubs de
++    // patches/bullets-film.pnach chamam estes numeros (0x100..0x104) por `syscall`.
++    if (n >= 0x100u && !interrupt_variant) {
++        std::int64_t film_result = 0;
++        if (film::hle_syscall(n, arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), film_result)) {
++            ret(c, film_result);
++            return;
++        }
++    }
+     // PS2_TRACE_SYS=2B,3C shows only these syscalls in the trace (a hex list), for games that call a few of them millions of times.
+     static const char *trace_only = std::getenv("PS2_TRACE_SYS");
+     const auto trace_shown = [&] {
