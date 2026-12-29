@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Filmes .PSS: áudio SSbd corrigido (PCM em blocos de 512 bytes por canal, L/R alternados)",
-        L"• Player nativo de filmes .PSS (FFmpeg LGPL), legendas pt-BR (41 blocos, 324 textos) e overlay na janela",
+        L"• Diálogos pt-BR corrigidos: patch BRDPATCH com os offsets certos do bloco inglês do FILE.BIN (setor 4129 da ISO)",
+        L"• Filmes .PSS: player nativo (FFmpeg LGPL), legendas pt-BR (41 blocos, 324 textos) e áudio SSbd corrigido",
         L"• Tradução pt-BR completa, 8 mods, HUD de 3 dígitos, save/load rápido e Fase 0 (IPU PCSX2 + ciclos)",
-        L"• Launcher 0.8.1 · correção de áudio dos filmes; Fases 2–5 e dublagem pt-BR ficam para as próximas versões",
+        L"• Launcher 0.8.2 · correção da tradução dos diálogos; Fases 2–5 e dublagem pt-BR ficam para as próximas versões",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
