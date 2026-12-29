@@ -1,0 +1,4057 @@
+diff --git a/NOTICE.txt b/NOTICE.txt
+index 7e2e01c..376aa86 100644
+--- a/NOTICE.txt
++++ b/NOTICE.txt
+@@ -23,6 +23,11 @@ Parts by others in the project's own files, under their own licenses (all allow
+                                         Copyright (C) 2002-2024 PCSX2 Dev Team, GPL-3.0-or-later
+   runtime/src/ipu/tables.hpp            MPEG tables adapted from Play!, Copyright (c) 2006-2026 Jean-Philip Desjardins,
+                                         BSD 2-clause, text in runtime/src/ipu/NOTICE
++  runtime/src/ipu/ipu.cpp               IPU decoder, colour conversion, FIFOs and output timing ported from PCSX2
++                                        (IPU.cpp, IPU_MultiISA.cpp, IPU_Fifo.cpp, IPUdma.cpp, yuv2rgb.cpp, IPUdither.cpp),
++                                        Copyright (C) 2002-2026 PCSX2 Dev Team, GPL-3.0-or-later; the MPEG-2 decoding
++                                        code follows mpeg2dec, Copyright (C) 2000-2002 Michel Lespinasse and
++                                        Copyright (C) 1999-2000 Aaron Holtzman, GPL-2.0-or-later; see runtime/src/ipu/NOTICE
+   runtime/src/gs/gpu/pcsx2tex.cpp       inflate_rfc1951, altered from puff, Copyright (C) 2002-2013 Mark Adler, zlib license,
+                                         text in the file; the texture names and hashes follow PCSX2, Copyright (C) PCSX2 Dev Team,
+                                         GPL-3.0-or-later
+diff --git a/runtime/src/ipu/NOTICE b/runtime/src/ipu/NOTICE
+index 047d762..d5acdba 100644
+--- a/runtime/src/ipu/NOTICE
++++ b/runtime/src/ipu/NOTICE
+@@ -1,3 +1,14 @@
++The tables, the IPU decoder and helpers in this folder (tables.hpp and ipu.cpp) are derived from other
++emulators:
++
++ipu.cpp is a port of the PCSX2 IPU (IPU.cpp, IPU_MultiISA.cpp, IPU_Fifo.cpp, IPUdma.cpp, yuv2rgb.cpp and
++IPUdither.cpp):
++  Copyright (C) 2002-2026 PCSX2 Dev Team
++  SPDX-License-Identifier: GPL-3.0-or-later (the MPEG-2 decoding parts follow mpeg2dec and are
++  GPL-2.0-or-later, used here under GPL-3.0-or-later as well):
++  Copyright (C) 2000-2002 Michel Lespinasse <walken@zoy.org>
++  Copyright (C) 1999-2000 Aaron Holtzman <aholtzma@ess.engr.uvic.ca>
++
+ The VLC tables in tables.hpp were adapted from Play!, a PlayStation 2
+ emulator, which carries the following notice.
+ 
+diff --git a/runtime/src/ipu/ipu.cpp b/runtime/src/ipu/ipu.cpp
+index 1fa84a3..db2b420 100644
+--- a/runtime/src/ipu/ipu.cpp
++++ b/runtime/src/ipu/ipu.cpp
+@@ -1,5 +1,13 @@
+ #include "ipu.hpp"
+ 
++// IPU: ported from PCSX2 (IPU.cpp, IPU_MultiISA.cpp, IPU_Fifo.cpp, IPUdma.cpp, yuv2rgb.cpp, IPUdither.cpp).
++// SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The MPEG-2 decoding parts follow PCSX2's IPU_MultiISA.cpp, itself based on mpeg2dec:
++// Copyright (C) 2000-2002 Michel Lespinasse <walken@zoy.org>
++// Copyright (C) 1999-2000 Aaron Holtzman <aholtzma@ess.engr.uvic.ca>
++// GPL-2.0-or-later (see backend/NOTICE.txt and runtime/src/ipu/NOTICE).
++
+ #include "idct.hpp"
+ #include "tables.hpp"
+ #include "../dmac.hpp"
+@@ -11,195 +19,318 @@
+ #include "ps2/system.hpp"
+ 
+ #include <algorithm>
+-#include <cmath>
++#include <cstddef>
++#include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+-#include <iterator>
+-#include <memory>
++#include <functional>
++#include <limits>
++#include <string>
++#include <type_traits>
+ #include <vector>
+ 
+-#if defined(__AVX2__)
+-#include <immintrin.h>
+-#endif
+-
+ namespace ps2::ipu {
+ 
++constexpr std::uint32_t kD3Qwc = 0x1000B020u;   // fromIPU's quadword count
++constexpr std::uint32_t kD3Chcr = 0x1000B000u;  // fromIPU's control (STR bit 8)
++constexpr int kOutEvent = hw::kEventDma0 + 3;  // the held end of a fromIPU transfer (release_output)
++
+ namespace {
+ 
+ using namespace tables;
+ 
+-struct NeedData {};
+-struct BadCode {};
++using u8 = std::uint8_t;
++using u16 = std::uint16_t;
++using u32 = std::uint32_t;
++using u64 = std::uint64_t;
++using s16 = std::int16_t;
++using s32 = std::int32_t;
++using s64 = std::int64_t;
+ 
+-constexpr std::uint32_t kEcd = 0x4000u, kScd = 0x8000u, kReset = 0x40000000u;
+-constexpr std::size_t kFifoBytes = 128;
+-constexpr std::uint32_t kD3Qwc = 0x1000B020u;   // fromIPU's quadword count
+-constexpr std::uint32_t kD3Chcr = 0x1000B000u;  // fromIPU's control (STR bit 8)
+-constexpr int kOutEvent = hw::kEventDma0 + 3;  // the held end of a fromIPU transfer (hold_output_end)
++constexpr u32 kEcd = 0x4000u;
++constexpr u32 kScd = 0x8000u;
++constexpr u32 kCtrlBusy = 0x80000000u;
++constexpr u32 kCmdBusy = 0x80000000u;
+ 
+-constexpr std::uint8_t kDefaultIntra[64] = {
++constexpr u8 kDefaultIntra[64] = {
+     8,  16, 19, 22, 26, 27, 29, 34, 16, 16, 22, 24, 27, 29, 34, 37, 19, 22, 26, 27, 29, 34, 34, 38, 22, 22, 26, 27, 29, 34, 37, 40,
+     22, 26, 27, 29, 32, 35, 40, 48, 26, 27, 29, 32, 35, 40, 48, 58, 26, 27, 29, 34, 38, 46, 56, 69, 27, 29, 35, 38, 46, 56, 69, 83,
+ };
+ 
+-constexpr std::uint8_t kNonLinearScale[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  10, 12, 14, 16, 18, 20, 22,
+-                                              24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 96, 104, 112};
++constexpr int kNonLinearScale[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  10, 12, 14, 16, 18, 20, 22,
++                                     24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 96, 104, 112};
++
++// Offsets into the IPU timing table (PCSX2 IPUTiming); the runtime pumps the core without cycle pacing, but the flags and the held
++// fromIPU end keep their meaning.
++constexpr u32 kIdecFirstOutputCycles = 1190;
++constexpr u32 kIdecCyclesRGB32 = 563, kIdecCyclesRGB16 = 523, kIdecIdleCycles = 267;
++constexpr u32 kBdecFirstOutputCycles = 946;
++constexpr u32 kCscFirstOutputCycles = 516;
++constexpr u32 kCscCyclesRGB32 = 610, kCscCyclesRGB16 = 544, kCscIdleCyclesRGB32 = 120, kCscIdleCyclesRGB16 = 140;
++constexpr u32 kPackFirstOutputCyclesRGB16 = 277, kPackFirstOutputCyclesINDX4 = 2207;
++constexpr u32 kPackChunkCyclesRGB16 = 198, kPackChunkCyclesINDX4 = 2056;
++constexpr u32 kTableCyclesPerQW = 38, kTableTailCycles = 51;
++
++struct Macroblock8 {
++    u8 Y[16][16];
++    u8 Cb[8][8];
++    u8 Cr[8][8];
++};
++
++struct Macroblock16 {
++    s16 Y[16][16];
++    s16 Cb[8][8];
++    s16 Cr[8][8];
++};
+ 
+-struct Entry {
+-    std::uint8_t length = 0;
+-    std::uint32_t value = 0;
++struct MacroblockRgb32 {
++    u8 c[16][16][4];
+ };
+ 
+-struct Lookup {
+-    unsigned bits = 0;
+-    std::vector<Entry> entries;
++// The decoder state (PCSX2 decoder_t). The four macroblock buffers stay contiguous and 16-byte aligned: the output stage sets
++// ipu0_idx/ipu0_data from the difference of their addresses from mb8.
++struct alignas(16) Decoder {
++    s16 DCTblock[64];
++    u8 niq[64];
++    u8 iq[64];
++    Macroblock8 mb8;
++    Macroblock16 mb16;
++    MacroblockRgb32 rgb32;
++    u16 rgb16[16][16];
++    u32 ipu0_data;
++    u32 ipu0_idx;
++    int quantizer_scale;
++    int coding_type;
++    s16 dc_dct_pred[3];
++    int intra_dc_precision;
++    int picture_structure;
++    int frame_pred_frame_dct;
++    int concealment_motion_vectors;
++    int q_scale_type;
++    int intra_vlc_format;
++    int top_field_first;
++    int sgn;
++    int dte;
++    int ofm;
++    int macroblock_modes;
++    int dcr;
++    int coded_block_pattern;
++    int scantype;
++    int mpeg1;
+ };
+ 
+-struct DctEntry {
+-    std::uint8_t length = 0;
+-    std::uint8_t run = 0;
+-    std::int16_t level = 0;
++static_assert(sizeof(Macroblock8) == 384);
++static_assert(sizeof(Macroblock16) == 768);
++static_assert(sizeof(MacroblockRgb32) == 1024);
++static_assert(offsetof(Decoder, mb8) % 16 == 0);
++static_assert(offsetof(Decoder, mb16) % 16 == 0);
++static_assert(offsetof(Decoder, rgb32) % 16 == 0);
++static_assert(offsetof(Decoder, rgb16) % 16 == 0);
++static_assert(offsetof(Decoder, rgb16) - offsetof(Decoder, mb8) == 2176);
++
++struct IpuFifoIn {
++    alignas(16) u32 data[32];
++    int readpos, writepos;
+ };
+ 
+-constexpr unsigned kShortCode = 9;
+-struct DctLookup {
+-    unsigned bits = 0;
+-    std::vector<DctEntry> entries;
+-    // The same by the first nine bits alone, 2 KB where `entries` (16 bits) takes 256; a length of 255 says that the code is longer (or
+-    // undefined, for some of the bits behind). Those codes all start with six zeros, so they stay within the first few KB of `entries`.
+-    DctEntry short_codes[1u << kShortCode];
++struct IpuFifoOut {
++    alignas(16) u32 data[32];
++    int readpos, writepos;
+ };
+ 
+-template <std::size_t N>
+-Lookup build(const Vlc (&table)[N]) {
+-    Lookup l;
+-    for (const Vlc &e : table) l.bits = std::max<unsigned>(l.bits, e.length);
+-    l.entries.resize(std::size_t{1} << l.bits);
+-    for (const Vlc &e : table) {
+-        const unsigned shift = l.bits - e.length;
+-        for (std::uint32_t i = 0; i < (1u << shift); ++i) l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.value};
+-    }
+-    return l;
+-}
+-
+-template <std::size_t N>
+-DctLookup build(const Dct (&table)[N]) {
+-    DctLookup l;
+-    for (const Dct &e : table) l.bits = std::max<unsigned>(l.bits, e.length);
+-    l.entries.resize(std::size_t{1} << l.bits);
+-    for (const Dct &e : table) {
+-        const unsigned shift = l.bits - e.length;
+-        for (std::uint32_t i = 0; i < (1u << shift); ++i) l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.run, e.level};
+-    }
+-    const std::size_t rest = std::size_t{1} << (l.bits - kShortCode);
+-    for (std::size_t i = 0; i < std::size(l.short_codes); ++i) {
+-        const DctEntry *all = l.entries.data() + i * rest;
+-        l.short_codes[i] = all[0];
+-        for (std::size_t k = 0; k < rest; ++k)
+-            if (all[k].length > kShortCode || all[k].length != all[0].length) l.short_codes[i] = {255, 0, 0};
+-    }
+-    return l;
+-}
+-
+-struct Tables {
+-    Lookup mbai = build(kMbAddressIncrement), mb_i = build(kMbTypeI), mb_p = build(kMbTypeP), mb_b = build(kMbTypeB);
+-    Lookup motion = build(kMotionCode), dmv = build(kDmVector), dc_luma = build(kDcSizeLuma), dc_chroma = build(kDcSizeChroma);
+-    Lookup cbp = build(kCodedBlockPattern);
+-    DctLookup dct0 = build(kDctTable0), dct1 = build(kDctTable1);
++struct IpuFifo {
++    alignas(16) IpuFifoIn in;
++    alignas(16) IpuFifoOut out;
+ };
+ 
+-const Tables &tables() {
+-    static const Tables t;
+-    return t;
+-}
+-
+-enum Command { kBclr, kIdec, kBdec, kVdec, kFdec, kSetiq, kSetvq, kCsc, kPack, kSetth };
+-
+-// The bytes that have arrived and are not used up yet. They lie in one piece that moves through a larger buffer, so taking a quadword in
+-// is a copy of 16 bytes and dropping the used ones moves nothing (every command does both; a film gives thousands of commands a picture).
+-class Input {
+-public:
+-    std::size_t size() const { return static_cast<std::size_t>(end_ - begin_); }
+-    const std::uint8_t *data() const { return begin_; }
+-    std::uint8_t operator[](std::size_t i) const { return begin_[i]; }
+-    void clear() { begin_ = end_ = buffer_.data(); }
+-    void push(const std::uint8_t *bytes, std::size_t n) {
+-        std::memcpy(room(n), bytes, n);
+-        end_ += n;
+-    }
+-    // Room for n bytes at the end; took() says how many of them were written.
+-    std::uint8_t *room(std::size_t n) {
+-        if (static_cast<std::size_t>(buffer_.data() + buffer_.size() - end_) < n) [[unlikely]] make_room(n);
+-        return end_;
+-    }
+-    void took(std::size_t n) { end_ += n; }
+-    void drop(std::size_t n) { begin_ += n; }
+-
+-private:
+-    __attribute__((noinline)) void make_room(std::size_t n) {
+-        const std::size_t have = size();
+-        std::vector<std::uint8_t> larger;
+-        if (have + n > buffer_.size() / 2) larger.resize((have + n) * 4);
+-        std::uint8_t *to = larger.empty() ? buffer_.data() : larger.data();
+-        if (have) std::memmove(to, begin_, have);
+-        if (!larger.empty()) buffer_.swap(larger);
+-        begin_ = buffer_.data();
+-        end_ = begin_ + have;
+-    }
+-    std::vector<std::uint8_t> buffer_ = std::vector<std::uint8_t>(4096);
+-    std::uint8_t *begin_ = buffer_.data(), *end_ = buffer_.data();
++struct alignas(16) IpuBp {
++    alignas(16) u8 qwc[32];  // internal_qwc[2]: the current and the next quadword (bytes in stream order)
++    u32 BP;
++    u32 IFC;
++    u32 FP;
+ };
+ 
+-Input g_in;
+-std::size_t g_bit = 0;
+-
+-// What the decoder has made and fromIPU has not taken yet, from g_out_pos on. New bytes are handed out unwritten: a picture is a megabyte here.
+-class Output {
+-public:
+-    std::size_t size() const { return size_; }
+-    bool empty() const { return !size_; }
+-    const std::uint8_t *data() const { return buffer_.get(); }
+-    void clear() { size_ = 0; }
+-    void cut(std::size_t size) { size_ = size; }  // back to a size it had
+-    std::uint8_t *add(std::size_t n) {
+-        if (size_ + n > room_) [[unlikely]] {
+-            const std::size_t room = (size_ + n) * 2;
+-            std::unique_ptr<std::uint8_t[]> larger(new std::uint8_t[room]);
+-            if (size_) std::memcpy(larger.get(), buffer_.get(), size_);
+-            buffer_ = std::move(larger);
+-            room_ = room;
+-        }
+-        std::uint8_t *at = buffer_.get() + size_;
+-        size_ += n;
+-        return at;
+-    }
++struct IpuRegs {
++    u32 cmd_data;  // 0x00
++    u32 cmd_busy;  // 0x04
++    u32 pad08[2];
++    u32 ctrl;      // 0x10
++    u32 pad14[3];
++    u32 ipubp;     // 0x20
++    u32 pad24[3];
++    u32 top;       // 0x30
++    u32 topbusy;   // 0x34
++    u32 raw[0x40 - 14];  // 0x38..0xFC: other registers, stored as written
++};
++
++struct IpuCmd {
++    int index;
++    int pos[6];
++    u32 current;
++};
+ 
+-private:
+-    std::unique_ptr<std::uint8_t[]> buffer_;
+-    std::size_t size_ = 0, room_ = 0;
++struct CoreStatus {
++    bool DataRequested;
++    bool WaitingOnIPUFrom;
++    bool WaitingOnIPUTo;
++    bool OutProcessing;
++    bool OutHasMacroBlock;
++    bool Draining;
++    bool OutChunkLate;
++    bool TableTailCycles;
++    u64 NextOutputCycle;
++    u64 OutProcessingStartCycle;
++    u64 FromIPUDrainEnd;
++    u32 OutMBCycles;
++    u32 OutMBQW;
++    u32 OutIdleCycles;
+ };
+ 
+-Output g_out;
+-std::size_t g_out_pos = 0;
+-
+-std::uint32_t g_ctrl = 0, g_result = 0, g_command = 0;
+-int g_last = -1;
+-bool g_busy = false, g_decoding = false, g_interrupt = true, g_starved = false;
+-int g_phase = 0;
+-std::uint32_t g_qsc = 0, g_count = 0;
+-bool g_first = true;
+-std::uint8_t g_intra_iq[64], g_nonintra_iq[64];
+-std::uint16_t g_vqclut[16];
+-std::uint16_t g_th0 = 0, g_th1 = 0;
+-std::int16_t g_dc[3];
+-std::uint64_t g_commands[16], g_stalls = 0, g_out_qwords = 0;
+-// The last quadword of a fromIPU transfer waits for kOutEvent (hold_output_end). Not in the save state: it is set exactly while that
+-// event is pending, and loading a state finds it again from the event (state below).
++static_assert(sizeof(IpuRegs) == 0x100);
++static_assert(offsetof(IpuRegs, cmd_busy) == 0x04);
++static_assert(offsetof(IpuRegs, ctrl) == 0x10);
++static_assert(offsetof(IpuRegs, ipubp) == 0x20);
++static_assert(offsetof(IpuRegs, top) == 0x30);
++static_assert(offsetof(IpuRegs, topbusy) == 0x34);
++static_assert(offsetof(IpuRegs, raw) == 0x38);
++static_assert(std::is_trivially_copyable_v<Decoder>);
++static_assert(std::is_trivially_copyable_v<IpuFifo>);
++static_assert(std::is_trivially_copyable_v<IpuBp>);
++static_assert(std::is_trivially_copyable_v<IpuRegs>);
++static_assert(std::is_trivially_copyable_v<IpuCmd>);
++static_assert(std::is_trivially_copyable_v<CoreStatus>);
++
++IpuFifo g_fifo;
++IpuBp g_bp;
++Decoder g_dec;
++IpuRegs g_regs;
++IpuCmd g_cmd;
++CoreStatus g_core;
++u16 g_vqclut[16];
++u16 g_thresh[2];
++alignas(16) u8 g_ipu_indx4[128];
++int g_cbp = 0;
++const DCTtab *g_tab = nullptr;
++int g_mba_count = 0;
+ bool g_out_held = false;
++u64 g_commands[16] = {};
++u64 g_stalls = 0, g_out_qwords = 0;
++u64 g_feed_pio32 = 0, g_feed_pio32_drop = 0, g_feed_pio128 = 0, g_feed_pio128_drop = 0, g_feed_dma = 0;
++
++// Logical position in the bit stream fed since the last reset/BCLR (used by the trace and by the bit dump).
++u64 g_bitpos = 0;
++u64 g_dump_pos = 0;
++bool g_csc_active = false;
++// While a speculative input snapshot is open the bytes that are consumed go to a side buffer: a failed snapshot must not write
++// them, and a successful one writes them in order (the qwords may already have left the two-qword window).
++bool g_dump_paused = false;
++std::vector<u8> g_dump_pending;
++
++u8 g_fifo_acc[16];
++int g_fifo_len = 0;
++
++inline u32 load_be32(const u8 *p) { return (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | u32(p[3]); }
++inline u64 load_be64(const u8 *p) {
++    return (u64(load_be32(p)) << 32) | u64(load_be32(p + 4));
++}
++
++void cmd_clear() {
++    std::memset(&g_cmd, 0, sizeof g_cmd);
++    g_cmd.current = 0xFFFFFFFFu;
++}
++
++inline u32 ctrl_ofc() { return (g_regs.ctrl >> 4) & 0xFu; }
++inline void ctrl_set_ofc(u32 v) { g_regs.ctrl = (g_regs.ctrl & ~0xF0u) | ((v & 0xFu) << 4); }
++
++// The IPU input FIFO (PCSX2 IPU_Fifo_Input). The count lives in g_bp.IFC, and the ctrl.IFC mirror is refreshed on reads.
++int fifo_in_write(const void *value, int size) {
++    const u8 *pMem = static_cast<const u8 *>(value);
++    const int transfer_size = std::min(size, 8 - static_cast<int>(g_bp.IFC));
++    if (!transfer_size) return 0;
++    const int first_words = std::min(32 - g_fifo.in.writepos, transfer_size << 2);
++    const int second_words = (transfer_size << 2) - first_words;
++    std::memcpy(&g_fifo.in.data[g_fifo.in.writepos], pMem, static_cast<std::size_t>(first_words) << 2);
++    pMem += static_cast<std::size_t>(first_words) << 2;
++    if (second_words) std::memcpy(&g_fifo.in.data[0], pMem, static_cast<std::size_t>(second_words) << 2);
++    g_fifo.in.writepos = (g_fifo.in.writepos + (transfer_size << 2)) & 31;
++    g_bp.IFC += static_cast<u32>(transfer_size);
++    if (g_bp.IFC == 8) g_core.DataRequested = false;
++    return transfer_size;
++}
++
++int fifo_in_read(void *value) {
++    if (g_bp.IFC <= 1) {
++        g_core.DataRequested = true;
++        if (g_bp.IFC == 0) return 0;
++    }
++    std::memcpy(value, &g_fifo.in.data[g_fifo.in.readpos], 16);
++    g_fifo.in.readpos = (g_fifo.in.readpos + 4) & 31;
++    --g_bp.IFC;
++    return 1;
++}
++
++void fifo_in_clear() {
++    std::memset(g_fifo.in.data, 0, sizeof g_fifo.in.data);
++    g_bp.IFC = 0;
++    g_regs.ctrl &= ~0xFu;
++    g_fifo.in.readpos = 0;
++    g_fifo.in.writepos = 0;
++    g_core.DataRequested = true;
++}
++
++void fifo_out_clear() {
++    std::memset(g_fifo.out.data, 0, sizeof g_fifo.out.data);
++    ctrl_set_ofc(0);
++    g_fifo.out.readpos = 0;
++    g_fifo.out.writepos = 0;
++}
++
++void fifo_clear() {
++    fifo_in_clear();
++    fifo_out_clear();
++}
++
++void fifo_init() {
++    g_fifo.in.readpos = 0;
++    g_fifo.in.writepos = 0;
++    g_fifo.out.readpos = 0;
++    g_fifo.out.writepos = 0;
++    std::memset(g_fifo.in.data, 0, sizeof g_fifo.in.data);
++    std::memset(g_fifo.out.data, 0, sizeof g_fifo.out.data);
++}
++
++int fifo_out_write(const void *value, u32 size) {
++    if (!size) return 0;
++    const u8 *src = static_cast<const u8 *>(value);
++    const int transfer_size = std::min<int>(static_cast<int>(size), 8 - static_cast<int>(ctrl_ofc()));
++    if (!transfer_size) return 0;
++    const int first_words = std::min(32 - g_fifo.out.writepos, transfer_size << 2);
++    const int second_words = (transfer_size << 2) - first_words;
++    std::memcpy(&g_fifo.out.data[g_fifo.out.writepos], src, static_cast<std::size_t>(first_words) << 2);
++    src += static_cast<std::size_t>(first_words) << 2;
++    if (second_words) std::memcpy(&g_fifo.out.data[0], src, static_cast<std::size_t>(second_words) << 2);
++    g_fifo.out.writepos = (g_fifo.out.writepos + (transfer_size << 2)) & 31;
++    ctrl_set_ofc(ctrl_ofc() + static_cast<u32>(transfer_size));
++    return transfer_size;
++}
++
++void fifo_out_read(void *value, u32 size) {
++    const u32 ofc = ctrl_ofc();
++    if (size > ofc) size = ofc;
++    if (!size) return;
++    u8 *dst = static_cast<u8 *>(value);
++    ctrl_set_ofc(ofc - size);
++    const int first_words = std::min(32 - g_fifo.out.readpos, static_cast<int>(size << 2));
++    const int second_words = static_cast<int>(size << 2) - first_words;
++    std::memcpy(dst, &g_fifo.out.data[g_fifo.out.readpos], static_cast<std::size_t>(first_words) << 2);
++    dst += static_cast<std::size_t>(first_words) << 2;
++    if (second_words) std::memcpy(dst, &g_fifo.out.data[0], static_cast<std::size_t>(second_words) << 2);
++    g_fifo.out.readpos = (g_fifo.out.readpos + static_cast<int>(size << 2)) & 31;
++}
+ 
+ // PS2_DUMP_IPU=file writes every byte the IPU takes in (DMA or FIFO writes) to that file, to compare the game's feed with the disc.
+-void dump_input(const std::uint8_t *bytes, std::size_t n) {
++void dump_input(const u8 *bytes, std::size_t n) {
+     static std::FILE *file = [] {
+         const std::string name = os::env("PS2_DUMP_IPU");
+         return name.empty() ? nullptr : os::open(name, "wb");
+@@ -207,680 +338,1711 @@ void dump_input(const std::uint8_t *bytes, std::size_t n) {
+     if (file) std::fwrite(bytes, 1, n, file);
+ }
+ 
+-// PS2_DUMP_IPU_BITS=file writes only the bytes the decoder commands used up, in order and once (not the raw macroblocks CSC takes
+-// from the same FIFO, not data thrown away by BCLR): the film's own bit stream as the player fed it, so it can be parsed offline.
+-bool g_csc_active = false;
+-std::size_t g_dump_pos = 0;
+-void dump_bits_to(std::size_t end);
++// Optional per-origin dumps (0 = 32-bit PIO, 1 = 128-bit PIO, 2 = DMA/ch4) to tell where the input bytes come from.
++void dump_feed_src(int kind, const u8 *bytes, std::size_t n) {
++    static std::FILE *files[3] = {
++        [] { const std::string s = os::env("PS2_DUMP_IPU_PIO32"); return s.empty() ? nullptr : os::open(s, "wb"); }(),
++        [] { const std::string s = os::env("PS2_DUMP_IPU_PIO128"); return s.empty() ? nullptr : os::open(s, "wb"); }(),
++        [] { const std::string s = os::env("PS2_DUMP_IPU_DMA"); return s.empty() ? nullptr : os::open(s, "wb"); }(),
++    };
++    if (files[kind]) std::fwrite(bytes, 1, n, files[kind]);
++}
+ 
+-// As many quadwords as it takes for `n` more bytes; false when the DMA has no more (what came until then stays).
+-bool fetch(std::size_t n) {
+-    const std::size_t quadwords = (n + 15) / 16;
+-    std::uint8_t *const at = g_in.room(quadwords * 16);
+-    const std::size_t got = dmac::ipu_pull_many(at, quadwords);
+-    if (got) dump_input(at, got * 16);
+-    g_in.took(got * 16);
+-    return got == quadwords;
++// PS2_DUMP_IPU_BITS=file writes the bytes the decoder commands used up (not the raw macroblocks CSC takes from the same FIFO, not data
++// thrown away by BCLR), in order and once, so the bit stream can be parsed offline.
++std::FILE *dump_bits_file() {
++    static std::FILE *file = [] {
++        const std::string name = os::env("PS2_DUMP_IPU_BITS");
++        return name.empty() ? nullptr : os::open(name, "wb");
++    }();
++    return file;
+ }
+ 
+-__attribute__((noinline)) bool have_slow(std::size_t bits) {
+-    return fetch((g_bit + bits + 7) / 8 - g_in.size());
++// Writes every byte up to `target` (clamped to the bytes currently in the two-qword window) that has not been written yet. When the
++// decoder is in the middle of a CSC/PACK (g_csc_active), the bytes are only counted as passed; a speculative snapshot collects them
++// in g_dump_pending until it is kept or discarded.
++void dump_bits_flush_to(u64 target) {
++    const u64 base = (g_bitpos - g_bp.BP) / 8;
++    const u64 avail = base + static_cast<u64>(g_bp.FP) * 16;
++    if (target > avail) target = avail;
++    if (target <= g_dump_pos) return;
++    const u64 from = std::max(g_dump_pos, base);
++    if (target > from) {
++        const u8 *bytes = &g_bp.qwc[from - base];
++        const std::size_t n = static_cast<std::size_t>(target - from);
++        if (g_dump_paused) {
++            g_dump_pending.insert(g_dump_pending.end(), bytes, bytes + n);
++        } else if (!g_csc_active) {
++            if (std::FILE *const file = dump_bits_file()) std::fwrite(bytes, 1, n, file);
++        }
++    }
++    g_dump_pos = target;
+ }
+ 
+-// Read many times per macroblock: the check is inline, the refill from the DMA is not
+-inline bool have(std::size_t bits) {
+-    if (g_in.size() * 8 >= g_bit + bits) [[likely]] return true;
+-    return have_slow(bits);
++void dump_bits_new_bytes(u64 old_pos, u32 bits) { dump_bits_flush_to((old_pos + bits) / 8); }
++
++bool bp_fill_buffer(u32 bits) {
++    while (g_bp.FP * 128u < g_bp.BP + bits) {
++        if (fifo_in_read(&g_bp.qwc[g_bp.FP * 16]) == 0) {
++            g_core.WaitingOnIPUTo = true;
++            return false;
++        }
++        ++g_bp.FP;
++    }
++    return true;
+ }
+ 
+-inline std::size_t available() { return g_in.size() * 8 > g_bit ? g_in.size() * 8 - g_bit : 0; }
++void bp_wrap_if_needed() {
++    if (g_bp.BP >= 128) {
++        g_bp.BP -= 128;
++        if (g_bp.FP == 2) {
++            std::memcpy(&g_bp.qwc[0], &g_bp.qwc[16], 16);
++            g_bp.FP = 1;
++        } else {
++            if (fifo_in_read(&g_bp.qwc[0]))
++                g_bp.FP = 1;
++            else
++                g_bp.FP = 0;
++        }
++    }
++}
+ 
+-__attribute__((always_inline)) inline std::uint32_t bits_at(std::size_t bit, unsigned n) {
+-    if (!n) return 0;
+-    std::uint64_t v = 0;
+-    const std::size_t byte = bit >> 3;
+-    if (byte + 8 <= g_in.size()) {  // the usual case: eight bytes in one go (one load and a byte swap, the same value as the loop below)
+-        const std::uint8_t *p = g_in.data() + byte;
+-        v = (static_cast<std::uint64_t>(p[0]) << 56) | (static_cast<std::uint64_t>(p[1]) << 48) | (static_cast<std::uint64_t>(p[2]) << 40) | (static_cast<std::uint64_t>(p[3]) << 32) |
+-            (static_cast<std::uint64_t>(p[4]) << 24) | (static_cast<std::uint64_t>(p[5]) << 16) | (static_cast<std::uint64_t>(p[6]) << 8) | static_cast<std::uint64_t>(p[7]);
+-    } else {
+-        for (std::size_t i = 0; i < 8; ++i) v = (v << 8) | (byte + i < g_in.size() ? g_in[byte + i] : 0u);
++void bp_advance(u32 bits) {
++    bp_fill_buffer(bits);
++    const u64 old_pos = g_bitpos;
++    dump_bits_new_bytes(old_pos, bits);
++    g_bitpos = old_pos + bits;
++    g_bp.BP += bits;
++    bp_wrap_if_needed();
++}
++
++void bp_align() {
++    const u32 old = g_bp.BP;
++    const u32 aligned = (old + 7) & ~7u;
++    const u32 pad = aligned - old;
++    if (pad) {
++        const u64 old_pos = g_bitpos;
++        dump_bits_new_bytes(old_pos, pad);
++        g_bitpos = old_pos + pad;
+     }
+-    return static_cast<std::uint32_t>((v << (bit & 7u)) >> (64 - n));
++    g_bp.BP = aligned;
++    bp_fill_buffer(0);
++    bp_wrap_if_needed();
+ }
+ 
+-#define PS2_IPU_INLINE __attribute__((always_inline)) inline  // the small commands are nothing but these
+-PS2_IPU_INLINE std::uint32_t peek(unsigned n) {
+-    if (!have(n)) throw NeedData{};
+-    return bits_at(g_bit, n);
++inline u32 ubits(u32 bits) {
++    if (!bits) return 0;
++    const u32 byte = g_bp.BP / 8;
++    u32 result = load_be32(&g_bp.qwc[byte]);
++    const u32 bp7 = g_bp.BP & 7u;
++    result <<= bp7;
++    result >>= (32 - bits);
++    return result;
+ }
+ 
+-PS2_IPU_INLINE std::uint32_t get(unsigned n) {
+-    const std::uint32_t v = peek(n);
+-    g_bit += n;
++inline s32 sbits(u32 bits) {
++    if (!bits) return 0;
++    const u32 byte = g_bp.BP / 8;
++    u32 u = load_be32(&g_bp.qwc[byte]);
++    u = u << (g_bp.BP & 7u);
++    const s64 v = static_cast<s32>(u);
++    return static_cast<s32>(v >> (32 - bits));
++}
++
++inline int getword() { return bp_fill_buffer(16) ? 1 : 0; }
++
++inline void dumpbits(u32 num) { bp_advance(num); }
++
++inline u32 getbits(u32 num) {
++    const u32 v = ubits(num);
++    bp_advance(num);
+     return v;
+ }
+ 
+-PS2_IPU_INLINE void skip(unsigned n) {
+-    if (!have(n)) throw NeedData{};
+-    g_bit += n;
++// These return the numeric value of the next 32 bits (the caller of the PCSX2 version byte-swaps what it stored into a u32).
++bool peek32(u32 &out) {
++    if (!bp_fill_buffer(32)) return false;
++    const u8 *p = &g_bp.qwc[g_bp.BP / 8];
++    const u32 shift = g_bp.BP & 7u;
++    if (shift) {
++        out = (load_be32(p) << shift) | (u32(p[4]) >> (8 - shift));
++    } else {
++        out = load_be32(p);
++    }
++    return true;
+ }
+ 
+-PS2_IPU_INLINE std::uint32_t peek_soft(unsigned n, std::size_t &avail) {
+-    have(n);
+-    avail = available();
+-    return bits_at(g_bit, n);
++bool getbits32(u32 &out, bool advance) {
++    if (!peek32(out)) return false;
++    if (advance) bp_advance(32);
++    return true;
+ }
+ 
+-PS2_IPU_INLINE std::uint32_t decode(const Lookup &l) {
+-    std::size_t avail;
+-    const Entry &e = l.entries[peek_soft(l.bits, avail)];
+-    if (!e.length) {
+-        if (avail < l.bits) throw NeedData{};
+-        throw BadCode{};
++// PCSX2 stores the 64-bit window in stream byte order into address; used by SETIQ/SETVQ, where it fills byte arrays.
++bool getbits64_bytes(u8 *address, bool advance) {
++    if (!bp_fill_buffer(64)) return false;
++    const u8 *p = &g_bp.qwc[g_bp.BP / 8];
++    const u32 shift = g_bp.BP & 7u;
++    u64 window;
++    if (shift) {
++        window = (load_be64(p) << shift) | (u64(p[8]) >> (8 - shift));
++    } else {
++        window = load_be64(p);
+     }
+-    if (e.length > avail) throw NeedData{};
+-    g_bit += e.length;
+-    return e.value;
++    for (int i = 0; i < 8; ++i) address[i] = static_cast<u8>(window >> (56 - 8 * i));
++    if (advance) bp_advance(64);
++    return true;
+ }
+ 
+-std::uint32_t peek_now() {
+-    const unsigned n = static_cast<unsigned>(std::min<std::size_t>(32, available()));
+-    return n ? bits_at(g_bit, n) << (32 - n) : 0u;
++bool getbits8(u8 &out, bool advance) {
++    if (!bp_fill_buffer(8)) return false;
++    const u8 *p = &g_bp.qwc[g_bp.BP / 8];
++    const u32 shift = g_bp.BP & 7u;
++    if (shift) {
++        out = static_cast<u8>((u32(p[0]) << shift) | (u32(p[1]) >> (8 - shift)));
++    } else {
++        out = p[0];
++    }
++    if (advance) bp_advance(8);
++    return true;
+ }
+ 
+-void dump_bits_to(std::size_t end) {
+-    static std::FILE *file = [] {
+-        const std::string name = os::env("PS2_DUMP_IPU_BITS");
+-        return name.empty() ? nullptr : os::open(name, "wb");
+-    }();
+-    end = std::min(end, g_in.size());
+-    if (file && end > g_dump_pos) std::fwrite(g_in.data() + g_dump_pos, 1, end - g_dump_pos, file);
+-    g_dump_pos = std::max(g_dump_pos, end);
++// The 64 bits at the current logical position, without moving the stream (for PS2_TRACE_IPU).
++u64 peek_trace64() {
++    const IpuBp saved_bp = g_bp;
++    const int saved_readpos = g_fifo.in.readpos;
++    const bool saved_req = g_core.DataRequested;
++    const bool saved_wait = g_core.WaitingOnIPUTo;
++    bp_fill_buffer(64);
++    u8 temp[48] = {};
++    const u32 bytes = std::min<u32>(g_bp.FP * 16u, sizeof temp);
++    std::memcpy(temp, g_bp.qwc, bytes);
++    const u32 byte = g_bp.BP / 8;
++    const u32 shift = g_bp.BP & 7u;
++    u64 window;
++    if (shift) {
++        window = (load_be64(temp + byte) << shift) | (u64(temp[byte + 8]) >> (8 - shift));
++    } else {
++        window = load_be64(temp + byte);
++    }
++    g_bp = saved_bp;
++    g_fifo.in.readpos = saved_readpos;
++    g_core.DataRequested = saved_req;
++    g_core.WaitingOnIPUTo = saved_wait;
++    return window;
+ }
+ 
+-void commit() {
+-    const std::size_t drop = std::min(g_bit / 128 * 16, g_in.size() / 16 * 16);
+-    if (!drop) return;  // nothing to drop: the rest below would do nothing (most commands use only a few bits)
+-    if (!g_csc_active) dump_bits_to(drop);
+-    g_dump_pos = g_dump_pos > drop ? g_dump_pos - drop : 0;
+-    g_in.drop(drop);
+-    g_bit -= drop * 8;
++
++// ---------------------------------------------------------------------------------------
++// Inverse transform wrappers (runtime idct, natural coefficient order)
++// ---------------------------------------------------------------------------------------
++
++void idct_copy(s16 *block, u8 *dest, int stride) {
++    int in[64];
++    s16 out[64];
++    for (int i = 0; i < 64; ++i) in[i] = block[i];
++    {
++        const fp::HostFloats host;
++        idct(in, out);
++    }
++    for (int y = 0; y < 8; ++y) {
++        for (int x = 0; x < 8; ++x) dest[y * stride + x] = static_cast<u8>(std::clamp<int>(out[y * 8 + x], 0, 255));
++    }
++    std::memset(block, 0, 128);
+ }
+ 
+-void top_up() {
+-    if (g_in.size() < kFifoBytes) fetch(kFifoBytes - g_in.size());
++// stride is in s16 elements (16 or 32).
++void idct_add(int last, s16 *block, s16 *dest, int stride) {
++    if (last != 129 || (block[0] & 7) == 4) {
++        int in[64];
++        s16 out[64];
++        for (int i = 0; i < 64; ++i) in[i] = block[i];
++        {
++            const fp::HostFloats host;
++            idct(in, out);
++        }
++        for (int y = 0; y < 8; ++y) {
++            for (int x = 0; x < 8; ++x) dest[y * stride + x] = out[y * 8 + x];
++            std::memset(block + y * 8, 0, 16);
++        }
++    } else {
++        const u16 DC = static_cast<u16>((static_cast<s32>(block[0]) + 4) >> 3);
++        block[0] = block[63] = 0;
++        for (int y = 0; y < 8; ++y) {
++            for (int x = 0; x < 8; ++x) dest[y * stride + x] = static_cast<s16>(DC);
++        }
++    }
+ }
+ 
+-unsigned dc_precision() { return (g_ctrl >> 16) & 3u; }
+-bool alternate_scan() { return g_ctrl & 0x100000u; }
+-bool intra_vlc_one() { return g_ctrl & 0x200000u; }
+-bool nonlinear_q() { return g_ctrl & 0x400000u; }
+-bool mpeg1() { return g_ctrl & 0x800000u; }
+-unsigned picture_type() { return (g_ctrl >> 24) & 7u; }
++// ---------------------------------------------------------------------------------------
++// Colour conversion, dithering and vector quantisation
++// ---------------------------------------------------------------------------------------
+ 
+-int read_dc_diff(int channel) {
+-    const unsigned size = decode(channel ? tables().dc_chroma : tables().dc_luma) & 0xFFFFu;
+-    if (!size) return 0;
+-    const int v = static_cast<int>(get(size));
+-    return v < (1 << (size - 1)) ? v + 1 - (1 << size) : v;
+-}
+-
+-__attribute__((noinline)) bool read_coefficient(const DctLookup &l, int &run, int &level) {
+-    std::size_t avail;
+-    const DctEntry &e = l.entries[peek_soft(l.bits, avail)];
+-    if (!e.length) {
+-        if (avail < l.bits) throw NeedData{};
+-        throw BadCode{};
+-    }
+-    if (e.length > avail) throw NeedData{};
+-    g_bit += e.length;
+-    if (e.run == kEscape) {
+-        run = static_cast<int>(get(6));
+-        if (mpeg1()) {
+-            int v = static_cast<int>(get(8));
+-            if (v == 0) v = static_cast<int>(get(8));
+-            else if (v == 128) v = static_cast<int>(get(8)) - 256;
+-            else if (v > 128) v -= 256;
+-            level = v;
+-        } else {
+-            const int v = static_cast<int>(get(12));
+-            level = v & 0x800 ? v - 0x1000 : v;
++void yuv2rgb() {
++    const Macroblock8 &mb8 = g_dec.mb8;
++    MacroblockRgb32 &rgb32 = g_dec.rgb32;
++    for (int y = 0; y < 16; ++y) {
++        for (int x = 0; x < 16; ++x) {
++            const s32 lum = (0x95 * std::max<int>(0, static_cast<int>(mb8.Y[y][x]) - 16)) >> 6;
++            const s32 cr = static_cast<int>(mb8.Cr[y >> 1][x >> 1]) - 128;
++            const s32 cb = static_cast<int>(mb8.Cb[y >> 1][x >> 1]) - 128;
++            const s32 rcr = (0xcc * cr) >> 6;
++            const s32 gcr = (-0x68 * cr) >> 6;
++            const s32 gcb = (-0x32 * cb) >> 6;
++            const s32 bcb = (0x102 * cb) >> 6;
++            rgb32.c[y][x][0] = static_cast<u8>(std::clamp<s32>((lum + rcr + 1) >> 1, 0, 255));
++            rgb32.c[y][x][1] = static_cast<u8>(std::clamp<s32>((lum + gcr + gcb + 1) >> 1, 0, 255));
++            rgb32.c[y][x][2] = static_cast<u8>(std::clamp<s32>((lum + bcb + 1) >> 1, 0, 255));
++            rgb32.c[y][x][3] = 0x80;
+         }
+-        return true;
+     }
+-    run = e.run;
+-    level = get(1) ? -e.level : e.level;
++}
++
++void ipu_csc(int sgn) {
++    u8 *p = &g_dec.rgb32.c[0][0][0];
++    yuv2rgb();
++
++    if (g_thresh[0] > 0) {
++        for (int i = 0; i < 256; ++i, p += 4) {
++            if (p[0] < g_thresh[0] && p[1] < g_thresh[0] && p[2] < g_thresh[0]) {
++                p[0] = p[1] = p[2] = p[3] = 0;
++            } else if (p[0] < g_thresh[1] && p[1] < g_thresh[1] && p[2] < g_thresh[1]) {
++                p[3] = 0x40;
++            }
++        }
++    } else if (g_thresh[1] > 0) {
++        for (int i = 0; i < 256; ++i, p += 4) {
++            if (p[0] < g_thresh[1] && p[1] < g_thresh[1] && p[2] < g_thresh[1]) p[3] = 0x40;
++        }
++    }
++    if (sgn) {
++        // PCSX2 advances p past the thresholds and does not reset it here; the hardware applies the sign offset to all 256 pixels.
++        u8 *base = &g_dec.rgb32.c[0][0][0];
++        for (int i = 0; i < 256; ++i) {
++            u8 *q = base + 4 * i;
++            q[0] ^= 0x80;
++            q[1] ^= 0x80;
++            q[2] ^= 0x80;
++        }
++    }
++}
++
++void ipu_dither(int dte) {
++    static constexpr int dither_coefficient[4][4] = {
++        {-4, 0, -3, 1},
++        {2, -2, 3, -1},
++        {-3, 1, -4, 0},
++        {3, -1, 2, -2},
++    };
++    const MacroblockRgb32 &rgb32 = g_dec.rgb32;
++    for (int i = 0; i < 16; ++i) {
++        for (int j = 0; j < 16; ++j) {
++            int r = rgb32.c[i][j][0], g = rgb32.c[i][j][1], b = rgb32.c[i][j][2];
++            const u8 a = rgb32.c[i][j][3];
++            if (dte) {
++                const int d = dither_coefficient[i & 3][j & 3];
++                r = std::clamp(r + d, 0, 255);
++                g = std::clamp(g + d, 0, 255);
++                b = std::clamp(b + d, 0, 255);
++            }
++            const u16 v = static_cast<u16>((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10) | (a == 0x40 ? 0x8000u : 0u));
++            g_dec.rgb16[i][j] = v;
++        }
++    }
++}
++
++void ipu_vq(u8 *indx4) {
++    const auto closest_index = [&](int i, int j) -> u8 {
++        u8 index = 0;
++        int min_distance = std::numeric_limits<int>::max();
++        const u16 px = g_dec.rgb16[i][j];
++        const int pr = px & 31, pg = (px >> 5) & 31, pb = (px >> 10) & 31;
++        for (u8 k = 0; k < 16; ++k) {
++            const u16 c = g_vqclut[k];
++            const int dr = pr - static_cast<int>(c & 31);
++            const int dg = pg - static_cast<int>((c >> 5) & 31);
++            const int db = pb - static_cast<int>((c >> 10) & 31);
++            const int distance = dr * dr + dg * dg + db * db;
++            if (min_distance > distance) {
++                index = k;
++                min_distance = distance;
++            }
++        }
++        return index;
++    };
++    for (int i = 0; i < 16; ++i)
++        for (int j = 0; j < 8; ++j)
++            indx4[i * 8 + j] = static_cast<u8>((closest_index(i, 2 * j + 1) << 4) | closest_index(i, 2 * j));
++}
++
++// ---------------------------------------------------------------------------------------
++// Output stage and timing (no cycle pacing; the flags and buffers keep the PCSX2 flow)
++// ---------------------------------------------------------------------------------------
++
++inline u8 *dec_ipu_base() { return reinterpret_cast<u8 *>(&g_dec.mb8); }
++inline u32 *dec_ipu_data_ptr() { return reinterpret_cast<u32 *>(dec_ipu_base() + g_dec.ipu0_idx * 16); }
++inline void dec_advance_ipu_data(u32 amt) {
++    g_dec.ipu0_idx += amt;
++    g_dec.ipu0_data -= amt;
++}
++
++template <typename T> void dec_set_output_to(T &obj) {
++    const std::uintptr_t off = reinterpret_cast<const u8 *>(&obj) - dec_ipu_base();
++    g_dec.ipu0_idx = static_cast<u32>(off / 16);
++    g_dec.ipu0_data = static_cast<u32>(sizeof(T) / 16);
++}
++
++bool ipu_wait_until(u64) { return false; }
++
++void ipu_timing_begin(u32 first_output, u32 processing_cycles, u32 idle) {
++    const u64 t = now();
++    g_core.OutProcessing = false;
++    g_core.OutHasMacroBlock = false;
++    g_core.Draining = false;
++    g_core.TableTailCycles = false;
++    g_core.NextOutputCycle = t + first_output;
++    g_core.OutProcessingStartCycle = t;
++    g_core.OutMBCycles = processing_cycles;
++    g_core.OutMBQW = 0;
++    g_core.OutIdleCycles = idle;
++    const s64 drain_left = static_cast<s64>(g_core.FromIPUDrainEnd - t);
++    if (drain_left < 0 || drain_left > 0x100000) g_core.FromIPUDrainEnd = t;
++}
++
++void ipu_table_timing(u32 qwc) {
++    if (g_cmd.pos[0] == 0) g_core.NextOutputCycle = now() + qwc * kTableCyclesPerQW;
++}
++
++void ipu_table_tail_wait() {
++    const u64 t = now();
++    if (static_cast<s64>(t - g_core.NextOutputCycle) > static_cast<s64>(kTableCyclesPerQW)) g_core.NextOutputCycle = t;
++    g_core.TableTailCycles = true;
++    g_core.NextOutputCycle += kTableTailCycles;
++}
++
++u32 ipu_output_transfer_waiting(u32 written) {
++    const u32 out_qwc = g_core.OutMBQW;
++    if (!g_core.OutProcessing) {
++        if (g_core.OutHasMacroBlock) {
++            if (ctrl_ofc()) {
++                g_core.WaitingOnIPUFrom = true;
++                return 0;
++            }
++            u64 processing_end_cycle = g_core.OutProcessingStartCycle + g_core.OutMBCycles;
++            const s64 drain_end_delta = static_cast<s64>(g_core.FromIPUDrainEnd - processing_end_cycle);
++            if (drain_end_delta > 0 && drain_end_delta < 0x100000) processing_end_cycle = g_core.FromIPUDrainEnd;
++            g_core.NextOutputCycle = processing_end_cycle + g_core.OutIdleCycles;
++            g_core.OutHasMacroBlock = false;
++        }
++        if (ipu_wait_until(g_core.NextOutputCycle)) return 0;
++        g_core.OutProcessing = true;
++        g_core.OutProcessingStartCycle = now();
++    }
++    if (written >= out_qwc) return 0;
++    if (!g_core.OutMBCycles) return out_qwc - written;
++
++    const u64 elapsed = now() - g_core.OutProcessingStartCycle;
++    const u32 macroblocks_ready = static_cast<u32>(elapsed * out_qwc / (8ull * g_core.OutMBCycles)) + 1;
++    const u32 can_transfer = std::min<u32>(out_qwc, macroblocks_ready * 8);
++    if (can_transfer > written) return can_transfer - written;
++
++    const u64 scaled = static_cast<u64>(written) * g_core.OutMBCycles;
++    const u32 due_after = static_cast<u32>((scaled + out_qwc - 1) / out_qwc);
++    const u64 ready_cycle = g_core.OutProcessingStartCycle + due_after;
++    if (ipu_wait_until(ready_cycle)) return 0;
++    return std::min<u32>(8, out_qwc - written);
++}
++
++void ipu_output_end_macroblock() {
++    g_core.OutProcessing = false;
++    g_core.OutHasMacroBlock = true;
++}
++
++bool ipu_output_drained() {
++    if (ctrl_ofc()) {
++        g_core.WaitingOnIPUFrom = true;
++        return false;
++    }
++    return !ipu_wait_until(g_core.FromIPUDrainEnd);
++}
++
++bool ipu_output_macroblock() {
++    while (g_dec.ipu0_data != 0) {
++        const u32 can_transfer = ipu_output_transfer_waiting(g_core.OutMBQW - g_dec.ipu0_data);
++        if (!can_transfer) return false;
++        const u32 trans_qwc = std::min(can_transfer, g_dec.ipu0_data);
++        const u32 read_qwc = static_cast<u32>(fifo_out_write(dec_ipu_data_ptr(), trans_qwc));
++        dec_advance_ipu_data(read_qwc);
++        if (read_qwc < trans_qwc) {
++            g_core.WaitingOnIPUFrom = true;
++            return false;
++        }
++    }
++    return true;
++}
++
++bool ipu_drain_output() {
++    if (g_dec.ipu0_data) {
++        if (!ipu_output_macroblock()) return false;
++        ipu_output_end_macroblock();
++    }
++    return ipu_output_drained();
++}
++
++bool ipu_output_idle() {
++    if (!g_core.Draining) return true;
++    if (g_dec.ipu0_data) return false;
++    g_core.Draining = false;
+     return true;
+ }
+ 
+-// The inverse transform is in idct.cpp.
++inline void finishmpeg2sliceIDEC() {
++    g_regs.ctrl &= ~kScd;
++    g_cbp = g_dec.coded_block_pattern;
++}
+ 
+-// The next 57 bits, most significant bit first, bits past the end of the input read as zero (the same bits as bits_at gives).
+-inline std::uint64_t window(std::size_t bit) {
+-    const std::size_t byte = bit >> 3;
+-    std::uint64_t v;
+-    if (byte + 8 <= g_in.size()) [[likely]] {
+-        std::memcpy(&v, g_in.data() + byte, 8);
+-        v = __builtin_bswap64(v);
+-    } else {
+-        v = 0;
+-        for (std::size_t i = 0; i < 8; ++i) v = (v << 8) | (byte + i < g_in.size() ? g_in[byte + i] : 0u);
+-    }
+-    return v << (bit & 7u);
+-}
+-
+-// How the plain calls treat one symbol of a block: with as many bits left as the table's look-ahead (peek_soft asks for table.bits, 16
+-// at the most) asking for the look-ahead fetches nothing, and a symbol that then turns out to need no more bits than are left is read without any further
+-// question: the plain calls would not have fetched either. A symbol that needs more than is left (a long escape code near the end of
+-// what has arrived) is handed to the plain calls, from the same start, so it fetches, waits for data or fails as it always did.
+-inline std::size_t bits_left() { return g_in.size() * 8 > g_bit ? g_in.size() * 8 - g_bit : 0; }
+-
+-// `n` bytes as `for (i < n) out[i] = get(8)` gives them, with the same fetches and the same failure point: the bytes already in the
+-// input are taken in one go (get(8) would fetch for none of them), and only a byte that needs a fetch goes through get(), which fetches,
+-// waits for data or fails exactly as the plain loop does at that byte. CSC reads its 384-byte macroblocks this way (the God of War II
+-// film converts millions of them; one get() per byte was about a tenth of the emulation thread).
+-// When they start on a byte (always, for CSC) `out` is not needed: they are used where they lie. Returns where they are.
+-const std::uint8_t *get_bytes(std::uint8_t *out, std::size_t n) {
+-    if (!(g_bit & 7u)) {
+-        const std::size_t at = g_bit / 8;
+-        if (g_in.size() < at + n && !fetch(at + n - g_in.size())) throw NeedData{};
+-        g_bit += n * 8;
+-        return g_in.data() + at;
+-    }
+-    std::size_t i = 0;
+-    while (i < n) {
+-        const std::size_t ready = std::min(n - i, bits_left() / 8);
+-        if (!ready) {
+-        } else if (!(g_bit & 7u)) {
+-            std::memcpy(out + i, g_in.data() + g_bit / 8, ready);
++// ---------------------------------------------------------------------------------------
++// MPEG-2 bitstream decoding (PCSX2 IPU_MultiISA.cpp, GPL-2.0+)
++// ---------------------------------------------------------------------------------------
++
++int GetMacroblockModes() {
++    int macroblock_modes;
++    const MBtab *tab = nullptr;
++
++    switch (g_dec.coding_type) {
++    case I_TYPE:
++        macroblock_modes = static_cast<int>(ubits(2));
++        if (macroblock_modes == 0) return 0;
++        tab = MB_I + (macroblock_modes >> 1);
++        dumpbits(tab->len);
++        macroblock_modes = tab->modes;
++        if (!g_dec.frame_pred_frame_dct && g_dec.picture_structure == FRAME_PICTURE) macroblock_modes |= static_cast<int>(getbits(1)) * DCT_TYPE_INTERLACED;
++        return macroblock_modes;
++
++    case P_TYPE:
++        macroblock_modes = static_cast<int>(ubits(6));
++        if (macroblock_modes == 0) return 0;
++        tab = MB_P + (macroblock_modes >> 1);
++        dumpbits(tab->len);
++        macroblock_modes = tab->modes;
++        if (g_dec.picture_structure != FRAME_PICTURE) {
++            if (macroblock_modes & MACROBLOCK_MOTION_FORWARD) macroblock_modes |= static_cast<int>(getbits(2)) * MOTION_TYPE_BASE;
++            return macroblock_modes;
++        } else if (g_dec.frame_pred_frame_dct) {
++            if (macroblock_modes & MACROBLOCK_MOTION_FORWARD) macroblock_modes |= MC_FRAME;
++            return macroblock_modes;
+         } else {
+-            for (std::size_t k = 0; k < ready; ++k) out[i + k] = static_cast<std::uint8_t>(bits_at(g_bit + 8 * k, 8));
++            if (macroblock_modes & MACROBLOCK_MOTION_FORWARD) macroblock_modes |= static_cast<int>(getbits(2)) * MOTION_TYPE_BASE;
++            if (macroblock_modes & (MACROBLOCK_INTRA | MACROBLOCK_PATTERN)) macroblock_modes |= static_cast<int>(getbits(1)) * DCT_TYPE_INTERLACED;
++            return macroblock_modes;
+         }
+-        g_bit += ready * 8;
+-        i += ready;
+-        if (i < n) out[i++] = static_cast<std::uint8_t>(get(8));
+-    }
+-    return out;
+-}
+-
+-void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
+-    // Each coefficient is dequantised as soon as it is read, with the formula a pass over all of them did afterwards (that pass skipped a
+-    // zero, as `put` does): the positions only rise, so every one is written once, and the sum for the mismatch control is the same
+-    // integer sum. The control register and the matrices cannot change while a block is decoded (only a register write or a command does).
+-    const std::uint8_t *scan = alternate_scan() ? kAlternate : kZigzag;
+-    const std::uint8_t *weights = intra ? g_intra_iq : g_nonintra_iq;
+-    const bool mp1 = mpeg1();
+-    const int scale = mp1 || !nonlinear_q() ? static_cast<int>(qsc) * 2 : kNonLinearScale[qsc & 31u];
+-    alignas(32) int f[64] = {};
+-    int sum = 0;
+-    const auto put = [&](int k, int v) {
+-        if (!v) return;
+-        const int r = scan[k];
+-        const int sign = v > 0 ? 1 : -1;
+-        int x = intra ? (v * weights[r] * scale * 2) / 32 : ((2 * v + sign) * weights[r] * scale) / 32;
+-        if (mp1 && x && !(x & 1)) x -= sign;
+-        x = std::clamp(x, -2048, 2047);
+-        f[r] = x;
+-        sum += x;
+-    };
+-    int index = 0;
+-    const DctLookup &table = intra && intra_vlc_one() ? tables().dct1 : tables().dct0;
+-    const bool table_one = &table == &tables().dct1;
+-    if (intra) {
+-        g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
+-        const int x = std::clamp(g_dc[channel] * (8 >> dc_precision()), -2048, 2047);  // the intra DC term (scan position 0 is 0 in both scans)
+-        f[0] = x;
+-        sum += x;
+-        index = 1;
+-    } else if (bits_left() >= 16 ? (window(g_bit) >> 63) != 0 : peek(1) != 0) {
+-        put(0, get(2) & 1u ? -1 : 1);
+-        index = 1;
++
++    case B_TYPE:
++        macroblock_modes = static_cast<int>(ubits(6));
++        if (macroblock_modes == 0) return 0;
++        tab = MB_B + macroblock_modes;
++        dumpbits(tab->len);
++        macroblock_modes = tab->modes;
++        if (g_dec.picture_structure != FRAME_PICTURE) {
++            if (!(macroblock_modes & MACROBLOCK_INTRA)) macroblock_modes |= static_cast<int>(getbits(2)) * MOTION_TYPE_BASE;
++            return macroblock_modes | (tab->len << 16);
++        } else if (g_dec.frame_pred_frame_dct) {
++            macroblock_modes |= MC_FRAME;
++            return macroblock_modes | (tab->len << 16);
++        } else {
++            if (macroblock_modes & MACROBLOCK_INTRA) goto intra;
++            macroblock_modes |= static_cast<int>(getbits(2)) * MOTION_TYPE_BASE;
++            if (macroblock_modes & (MACROBLOCK_INTRA | MACROBLOCK_PATTERN)) {
++            intra:
++                macroblock_modes |= static_cast<int>(getbits(1)) * DCT_TYPE_INTERLACED;
++            }
++            return macroblock_modes | (tab->len << 16);
++        }
++
++    case D_TYPE:
++        macroblock_modes = static_cast<int>(getbits(1));
++        if (macroblock_modes == 0) return 0;
++        return MACROBLOCK_INTRA | (1 << 16);
++
++    default:
++        return 0;
+     }
+-    for (;;) {
+-        // One load of the input gives 57 bits, which is two to ten symbols; the longest takes 28.
+-        const std::size_t left = bits_left(), look = std::max<std::size_t>(table.bits, 4);
+-        const std::uint64_t loaded = window(g_bit);
+-        unsigned spent = 0;
+-        bool over = false;
+-        while (spent <= 29 && left - spent >= look) {
+-            const std::uint64_t w = loaded << spent;
+-            if (index && (table_one ? (w >> 60) == 6u : (w >> 62) == 2u)) {
+-                spent += table_one ? 4 : 2;
+-                over = true;
+-                break;
++}
++
++int get_macroblock_address_increment() {
++    const MBAtab *mba;
++    const u16 code = static_cast<u16>(ubits(16));
++
++    if (code >= 4096) {
++        mba = MBA.mba5 + (ubits(5) - 2);
++    } else if (code >= 768) {
++        mba = MBA.mba11 + (ubits(11) - 24);
++    } else {
++        switch (ubits(11)) {
++        case 8:  // macroblock_escape
++            dumpbits(11);
++            return 0xb0023;
++        case 15:  // macroblock_stuffing (MPEG-1 only)
++            if (g_dec.mpeg1) {
++                dumpbits(11);
++                return 0xb0022;
+             }
+-            DctEntry e = table.short_codes[w >> (64 - kShortCode)];
+-            if (e.length > kShortCode) e = table.entries[w >> (64 - table.bits)];
+-            if (!e.length) {
+-                g_bit += spent;
+-                throw BadCode{};
++            [[fallthrough]];
++        default:
++            return 0;
++        }
++    }
++
++    dumpbits(mba->len);
++    return ((mba->mba + 1) | (mba->len << 16));
++}
++
++int get_luma_dc_dct_diff() {
++    int size;
++    const u16 code0 = static_cast<u16>(ubits(5));
++    if (code0 < 31) {
++        size = DCtable.lum0[code0].size;
++        dumpbits(DCtable.lum0[code0].len);
++    } else {
++        const u16 code = static_cast<u16>(ubits(9) - 0x1f0);
++        size = DCtable.lum1[code].size;
++        dumpbits(DCtable.lum1[code].len);
++    }
++    int dc_diff = 0;
++    if (size != 0) {
++        dc_diff = static_cast<int>(getbits(static_cast<u32>(size)));
++        if ((dc_diff & (1 << (size - 1))) == 0) dc_diff -= (1 << size) - 1;
++    }
++    return dc_diff;
++}
++
++int get_chroma_dc_dct_diff() {
++    int size;
++    const u16 code0 = static_cast<u16>(ubits(5));
++    if (code0 < 31) {
++        size = DCtable.chrom0[code0].size;
++        dumpbits(DCtable.chrom0[code0].len);
++    } else {
++        const u16 code = static_cast<u16>(ubits(10) - 0x3e0);
++        size = DCtable.chrom1[code].size;
++        dumpbits(DCtable.chrom1[code].len);
++    }
++    int dc_diff = 0;
++    if (size != 0) {
++        dc_diff = static_cast<int>(getbits(static_cast<u32>(size)));
++        if ((dc_diff & (1 << (size - 1))) == 0) dc_diff -= (1 << size) - 1;
++    }
++    return dc_diff;
++}
++
++inline void saturate(int &val) {
++    if (static_cast<u32>(val + 2048) > 4095) val = (val >> 31) ^ 2047;
++}
++
++bool get_intra_block() {
++    const u8 *scan = g_dec.scantype ? kAlternate : kZigzag;
++    const u8 *quant_matrix = g_dec.iq;
++    const int quantizer_scale = g_dec.quantizer_scale;
++    s16 *dest = g_dec.DCTblock;
++
++    for (int i = 1 + g_cmd.pos[4];; ++i) {
++        switch (g_cmd.pos[5]) {
++        case 0: {
++            if (!getword()) {
++                g_cmd.pos[4] = i - 1;
++                return false;
+             }
+-            unsigned used = e.length;
+-            int run, level;
+-            if (e.run == kEscape) [[unlikely]] {
+-                run = static_cast<int>((w << used) >> 58);
+-                used += 6;
+-                if (mp1) {
+-                    int v = static_cast<int>((w << used) >> 56);
+-                    used += 8;
+-                    if (v == 0) {
+-                        v = static_cast<int>((w << used) >> 56);
+-                        used += 8;
+-                    } else if (v == 128) {
+-                        v = static_cast<int>((w << used) >> 56) - 256;
+-                        used += 8;
+-                    } else if (v > 128) {
+-                        v -= 256;
+-                    }
+-                    level = v;
+-                } else {
+-                    const int v = static_cast<int>((w << used) >> 52);
+-                    used += 12;
+-                    level = v & 0x800 ? v - 0x1000 : v;
+-                }
++            const u16 code = static_cast<u16>(ubits(16));
++            if (code >= 16384 && (!g_dec.intra_vlc_format || g_dec.mpeg1)) {
++                g_tab = &DCT.next[(code >> 12) - 4];
++            } else if (code >= 1024) {
++                if (g_dec.intra_vlc_format && !g_dec.mpeg1)
++                    g_tab = &DCT.tab0a[(code >> 8) - 4];
++                else
++                    g_tab = &DCT.tab0[(code >> 8) - 4];
++            } else if (code >= 512) {
++                if (g_dec.intra_vlc_format && !g_dec.mpeg1)
++                    g_tab = &DCT.tab1a[(code >> 6) - 8];
++                else
++                    g_tab = &DCT.tab1[(code >> 6) - 8];
++            } else if (code >= 256) {
++                g_tab = &DCT.tab2[(code >> 4) - 16];
++            } else if (code >= 128) {
++                g_tab = &DCT.tab3[(code >> 3) - 16];
++            } else if (code >= 64) {
++                g_tab = &DCT.tab4[(code >> 2) - 16];
++            } else if (code >= 32) {
++                g_tab = &DCT.tab5[(code >> 1) - 16];
++            } else if (code >= 16) {
++                g_tab = &DCT.tab6[code - 16];
+             } else {
+-                run = e.run;
+-                const int sign = -static_cast<int>((w << used) >> 63);
+-                level = (e.level ^ sign) - sign;
+-                used += 1;
++                g_cmd.pos[4] = 0;
++                return true;
+             }
+-            if (spent + used > left) break;  // it needs more than has arrived: the plain calls below, from its start
+-            spent += used;
+-            index += run;
+-            if (index >= 64) {
+-                g_bit += spent;
+-                throw BadCode{};
++
++            dumpbits(g_tab->len);
++            if (g_tab->run == 64) {
++                g_cmd.pos[4] = 0;
++                return true;
+             }
+-            put(index++, level);
+-        }
+-        g_bit += spent;
+-        if (over) break;
+-        if (spent) continue;
+-        if (index) {
+-            if (table_one ? peek(4) == 6u : peek(2) == 2u) {
+-                skip(table_one ? 4 : 2);
+-                break;
++            i += (g_tab->run == 65) ? static_cast<int>(getbits(6)) : g_tab->run;
++            if (i >= 64) {
++                g_cmd.pos[4] = 0;
++                return true;
+             }
++            [[fallthrough]];
+         }
+-        int run = 0, level = 0;
+-        read_coefficient(table, run, level);
+-        index += run;
+-        if (index >= 64) throw BadCode{};
+-        put(index++, level);
+-    }
+-    if (!mpeg1() && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
+-    idct(f, out);
+-}
+-
+-void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset, std::uint32_t qsc) {
+-    // The transform rounds to nearest (ps2/fpu.hpp). It is the only part of the IPU that calculates with floats, and switching the settings
+-    // costs as much as one of the small commands (VDEC, FDEC) that a film is made of, nine of them for each macroblock.
+-    const fp::HostFloats host;
+-    const unsigned cbp = intra ? 0x3Fu : decode(tables().cbp) & 0xFFu;
+-    if (dc_reset) g_dc[0] = g_dc[1] = g_dc[2] = static_cast<std::int16_t>(128 << dc_precision());
+-    for (int b = 0; b < 6; ++b) {
+-        // The four luma blocks lie side by side in 16 pixels a row (every other row of both fields with the field transform), then Cb and Cr
+-        alignas(32) std::int16_t block[64];
+-        const bool coded = cbp & (32u >> b);
+-        if (coded) decode_block(block, b < 4 ? 0 : b - 3, intra, qsc);
+-        std::int16_t *to = b < 4 ? raw + (b & 1) * 8 + (b & 2 ? (field ? 16 : 128) : 0) : raw + 256 + (b - 4) * 64;
+-        const std::ptrdiff_t row = b < 4 ? (field ? 32 : 16) : 8;
+-        if (coded) for (int i = 0; i < 8; ++i) std::memcpy(to + i * row, block + i * 8, 16);
+-        else for (int i = 0; i < 8; ++i) std::memset(to + i * row, 0, 16);
+-    }
+-}
+-
+-// The colour conversion of one 16 x 16 macroblock (4:2:0 in, RGB32 or RGB16 out), written straight to the output. The formulas are the
+-// plain ones; the chroma terms are worked out once per chroma sample instead of once per pixel, and the output is a template choice.
+-template <bool Rgb16>
+-void convert_block(const std::uint8_t *raw, std::uint8_t *dst) {
+-    const int th0 = g_th0, th1 = g_th1;
+-    for (int y = 0; y < 16; ++y) {
+-        const std::uint8_t *luma = raw + y * 16, *cb_row = raw + 256 + (y / 2) * 8, *cr_row = raw + 320 + (y / 2) * 8;
+-        for (int x = 0; x < 16; x += 2) {
+-            const int cb = cb_row[x / 2] - 128, cr = cr_row[x / 2] - 128;
+-            const int add_r = 204 * cr + 64, add_g = -50 * cb - 104 * cr + 64, add_b = 258 * cb + 64;
+-            for (int k = 0; k < 2; ++k) {
+-                const int lum = 149 * std::max(0, luma[x + k] - 16);
+-                const int r = std::clamp((lum + add_r) >> 7, 0, 255);
+-                const int g = std::clamp((lum + add_g) >> 7, 0, 255);
+-                const int b = std::clamp((lum + add_b) >> 7, 0, 255);
+-                int a = 0x80;
+-                if (r < th0 && g < th0 && b < th0) a = 0;
+-                else if (r < th1 && g < th1 && b < th1) a = 0x40;
+-                if constexpr (Rgb16) {
+-                    const std::uint16_t p = static_cast<std::uint16_t>((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10) | (a & 0x80 ? 0x8000 : 0));
+-                    std::memcpy(dst, &p, 2);
+-                    dst += 2;
++        case 1: {
++            if (!getword()) {
++                g_cmd.pos[4] = i - 1;
++                g_cmd.pos[5] = 1;
++                return false;
++            }
++            const u32 j = scan[i];
++            int val;
++            if (g_tab->run == 65) {
++                if (!g_dec.mpeg1) {
++                    val = (sbits(12) * quantizer_scale * quant_matrix[i]) >> 4;
++                    dumpbits(12);
+                 } else {
+-                    dst[0] = static_cast<std::uint8_t>(r);
+-                    dst[1] = static_cast<std::uint8_t>(g);
+-                    dst[2] = static_cast<std::uint8_t>(b);
+-                    dst[3] = static_cast<std::uint8_t>(a);
+-                    dst += 4;
++                    val = sbits(8);
++                    dumpbits(8);
++                    if (!(val & 0x7f)) val = static_cast<int>(getbits(8)) + 2 * val;
++                    val = (val * quantizer_scale * quant_matrix[i]) >> 4;
++                    val = (val + ~(static_cast<s32>(val) >> 31)) | 1;
+                 }
++            } else {
++                val = (g_tab->level * quantizer_scale * quant_matrix[i]) >> 4;
++                if (g_dec.mpeg1) val = (val - 1) | 1;
++                const int bit1 = sbits(1);
++                val = (val ^ bit1) - bit1;
++                dumpbits(1);
+             }
++            saturate(val);
++            dest[j] = static_cast<s16>(val);
++            g_cmd.pos[5] = 0;
++            break;
++        }
+         }
+     }
+ }
+ 
+-#if defined(__AVX2__)
+-// The same conversion eight pixels at a time (integer arithmetic only, so the same values in every pixel, checked against the plain
+-// version above on random macroblocks and thresholds). One row of 16 pixels is two vectors; the chroma terms are shared by two pixels.
+-template <bool Rgb16>
+-void convert_block_avx2(const std::uint8_t *raw, std::uint8_t *dst) {
+-    const __m256i th0 = _mm256_set1_epi32(g_th0), th1 = _mm256_set1_epi32(g_th1);
+-    const __m256i zero = _mm256_setzero_si256(), c255 = _mm256_set1_epi32(255), c128 = _mm256_set1_epi32(128);
+-    const __m256i first_four = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3), last_four = _mm256_setr_epi32(4, 4, 5, 5, 6, 6, 7, 7);
+-    const __m256i a_full = _mm256_set1_epi32(0x80), a_half = _mm256_set1_epi32(0x40);
+-    for (int y = 0; y < 16; ++y) {
+-        const std::uint8_t *luma = raw + y * 16;
+-        const __m256i cb8 = _mm256_sub_epi32(_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(raw + 256 + (y / 2) * 8))), c128);
+-        const __m256i cr8 = _mm256_sub_epi32(_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(raw + 320 + (y / 2) * 8))), c128);
+-        __m256i out[2];
+-        for (int half = 0; half < 2; ++half) {
+-            const __m256i pick = half ? last_four : first_four;
+-            const __m256i cb = _mm256_permutevar8x32_epi32(cb8, pick), cr = _mm256_permutevar8x32_epi32(cr8, pick);
+-            const __m256i sixty4 = _mm256_set1_epi32(64);
+-            const __m256i add_r = _mm256_add_epi32(_mm256_mullo_epi32(cr, _mm256_set1_epi32(204)), sixty4);
+-            const __m256i add_g = _mm256_add_epi32(_mm256_add_epi32(_mm256_mullo_epi32(cb, _mm256_set1_epi32(-50)), _mm256_mullo_epi32(cr, _mm256_set1_epi32(-104))), sixty4);
+-            const __m256i add_b = _mm256_add_epi32(_mm256_mullo_epi32(cb, _mm256_set1_epi32(258)), sixty4);
+-            const __m256i y8 = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(luma + half * 8)));
+-            const __m256i lum = _mm256_mullo_epi32(_mm256_max_epi32(_mm256_sub_epi32(y8, _mm256_set1_epi32(16)), zero), _mm256_set1_epi32(149));
+-            const __m256i r = _mm256_min_epi32(_mm256_max_epi32(_mm256_srai_epi32(_mm256_add_epi32(lum, add_r), 7), zero), c255);
+-            const __m256i g = _mm256_min_epi32(_mm256_max_epi32(_mm256_srai_epi32(_mm256_add_epi32(lum, add_g), 7), zero), c255);
+-            const __m256i b = _mm256_min_epi32(_mm256_max_epi32(_mm256_srai_epi32(_mm256_add_epi32(lum, add_b), 7), zero), c255);
+-            const __m256i below0 = _mm256_and_si256(_mm256_and_si256(_mm256_cmpgt_epi32(th0, r), _mm256_cmpgt_epi32(th0, g)), _mm256_cmpgt_epi32(th0, b));
+-            const __m256i below1 = _mm256_and_si256(_mm256_and_si256(_mm256_cmpgt_epi32(th1, r), _mm256_cmpgt_epi32(th1, g)), _mm256_cmpgt_epi32(th1, b));
+-            const __m256i a = _mm256_andnot_si256(below0, _mm256_blendv_epi8(a_full, a_half, below1));
+-            if constexpr (Rgb16) {
+-                const __m256i p = _mm256_or_si256(
+-                    _mm256_or_si256(_mm256_srli_epi32(r, 3), _mm256_slli_epi32(_mm256_srli_epi32(g, 3), 5)),
+-                    _mm256_or_si256(_mm256_slli_epi32(_mm256_srli_epi32(b, 3), 10), _mm256_slli_epi32(_mm256_and_si256(a, a_full), 8)));
+-                out[half] = p;
++bool get_non_intra_block(int *last) {
++    const u8 *scan = g_dec.scantype ? kAlternate : kZigzag;
++    const u8 *quant_matrix = g_dec.niq;
++    const int quantizer_scale = g_dec.quantizer_scale;
++    s16 *dest = g_dec.DCTblock;
++    int i;
++
++    for (i = g_cmd.pos[4];; ++i) {
++        switch (g_cmd.pos[5]) {
++        case 0: {
++            if (!getword()) {
++                g_cmd.pos[4] = i;
++                return false;
++            }
++            const u16 code = static_cast<u16>(ubits(16));
++            if (code >= 16384) {
++                if (i == 0)
++                    g_tab = &DCT.first[(code >> 12) - 4];
++                else
++                    g_tab = &DCT.next[(code >> 12) - 4];
++            } else if (code >= 1024) {
++                g_tab = &DCT.tab0[(code >> 8) - 4];
++            } else if (code >= 512) {
++                g_tab = &DCT.tab1[(code >> 6) - 8];
++            } else if (code >= 256) {
++                g_tab = &DCT.tab2[(code >> 4) - 16];
++            } else if (code >= 128) {
++                g_tab = &DCT.tab3[(code >> 3) - 16];
++            } else if (code >= 64) {
++                g_tab = &DCT.tab4[(code >> 2) - 16];
++            } else if (code >= 32) {
++                g_tab = &DCT.tab5[(code >> 1) - 16];
++            } else if (code >= 16) {
++                g_tab = &DCT.tab6[code - 16];
+             } else {
+-                out[half] = _mm256_or_si256(_mm256_or_si256(r, _mm256_slli_epi32(g, 8)), _mm256_or_si256(_mm256_slli_epi32(b, 16), _mm256_slli_epi32(a, 24)));
++                g_cmd.pos[4] = 0;
++                return true;
+             }
++
++            dumpbits(g_tab->len);
++            if (g_tab->run == 64) {
++                *last = i;
++                g_cmd.pos[4] = 0;
++                return true;
++            }
++            i += (g_tab->run == 65) ? static_cast<int>(getbits(6)) : g_tab->run;
++            if (i >= 64) {
++                *last = i;
++                g_cmd.pos[4] = 0;
++                return true;
++            }
++            [[fallthrough]];
+         }
+-        if constexpr (Rgb16) {
+-            const __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi32(out[0], out[1]), 0xD8);
+-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst), packed);
+-            dst += 32;
+-        } else {
+-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst), out[0]);
+-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + 32), out[1]);
+-            dst += 64;
++        case 1: {
++            if (!getword()) {
++                g_cmd.pos[4] = i;
++                g_cmd.pos[5] = 1;
++                return false;
++            }
++            const u32 j = scan[i];
++            int val;
++            if (g_tab->run == 65) {
++                if (!g_dec.mpeg1) {
++                    val = ((2 * (sbits(12) + sbits(1)) + 1) * quantizer_scale * quant_matrix[i]) >> 5;
++                    dumpbits(12);
++                } else {
++                    val = sbits(8);
++                    dumpbits(8);
++                    if (!(val & 0x7f)) val = static_cast<int>(getbits(8)) + 2 * val;
++                    val = ((2 * (val + (static_cast<s32>(val) >> 31)) + 1) * quantizer_scale * quant_matrix[i]) / 32;
++                    val = (val + ~(static_cast<s32>(val) >> 31)) | 1;
++                }
++            } else {
++                const int bit1 = sbits(1);
++                val = ((2 * g_tab->level + 1) * quantizer_scale * quant_matrix[i]) >> 5;
++                val = (val ^ bit1) - bit1;
++                dumpbits(1);
++            }
++            saturate(val);
++            dest[j] = static_cast<s16>(val);
++            g_cmd.pos[5] = 0;
++            break;
++        }
++        }
++    }
++}
++
++bool slice_intra_DCT(int cc, u8 *dest, int stride, bool skip) {
++    if (!skip || g_cmd.pos[3]) {
++        g_cmd.pos[3] = 0;
++        if (!getword()) {
++            g_cmd.pos[3] = 1;
++            return false;
+         }
++        if (cc == 0)
++            g_dec.dc_dct_pred[0] += static_cast<s16>(get_luma_dc_dct_diff());
++        else
++            g_dec.dc_dct_pred[cc] += static_cast<s16>(get_chroma_dc_dct_diff());
++        g_dec.DCTblock[0] = static_cast<s16>(g_dec.dc_dct_pred[cc] << (3 - g_dec.intra_dc_precision));
+     }
++    if (!get_intra_block()) return false;
++    idct_copy(g_dec.DCTblock, dest, stride);
++    return true;
+ }
+-#endif
+ 
+-void convert(const std::uint8_t *raw, bool rgb16) {
+-    std::uint8_t *const out = g_out.add(rgb16 ? 512 : 1024);
+-#if defined(__AVX2__)
+-    if (rgb16) convert_block_avx2<true>(raw, out);
+-    else convert_block_avx2<false>(raw, out);
+-#else
+-    if (rgb16) convert_block<true>(raw, out);
+-    else convert_block<false>(raw, out);
+-#endif
++bool slice_non_intra_DCT(s16 *dest, int stride, bool skip) {
++    if (!skip) std::memset(g_dec.DCTblock, 0, sizeof g_dec.DCTblock);
++    int last = 0;
++    if (!get_non_intra_block(&last)) return false;
++    idct_add(last, g_dec.DCTblock, dest, stride);
++    return true;
+ }
+ 
+-void emit_raw16(const std::int16_t *raw) {
+-    std::memcpy(g_out.add(768), raw, 768);
++// ---------------------------------------------------------------------------------------
++// End of slice, IPU_TOP and input snapshots
++// ---------------------------------------------------------------------------------------
++
++bool ipu_end_scan() {
++    u8 bit8;
++    if (!getbits8(bit8, false)) return false;
++    if (bit8 == 0) {
++        bp_align();
++        do {
++            if (!bp_fill_buffer(24)) return false;
++            const u32 start_check = ubits(24);
++            if (start_check != 0) {
++                if (start_check == 1)
++                    g_regs.ctrl |= kScd;
++                else
++                    g_regs.ctrl |= kEcd;
++                break;
++            }
++            dumpbits(8);
++        } while (true);
++    }
++    return true;
+ }
+ 
+-bool start_code_follows() {
+-    std::size_t avail;
+-    const std::uint32_t next = peek_soft(8, avail);
+-    return avail >= 8 && next == 0;
++bool ipu_load_top() {
++    u32 v;
++    if (!peek32(v)) return false;
++    g_regs.top = v;
++    return true;
+ }
+ 
+-template <typename F>
+-bool atomic(F &&body) {
+-    const std::size_t bit = g_bit;
+-    std::int16_t dc[3];
+-    std::memcpy(dc, g_dc, sizeof dc);
+-    const std::size_t out = g_out.size();
+-    try {
+-        body();
++struct IPUInputSnapshot {
++    IpuBp bp;
++    int fifo_readpos;
++    bool waiting_to;
++    u32 ctrl;
++    u32 top;
++    int cbp;
++    u64 bitpos;
++    u64 dump_pos;
++    bool dump_paused;
++    bool open;
++
++    void save() {
++        bp = g_bp;
++        fifo_readpos = g_fifo.in.readpos;
++        waiting_to = g_core.WaitingOnIPUTo;
++        ctrl = g_regs.ctrl;
++        top = g_regs.top;
++        cbp = g_cbp;
++        bitpos = g_bitpos;
++        dump_pos = g_dump_pos;
++        dump_paused = g_dump_paused;
++        open = true;
++        g_dump_paused = true;
++    }
++    void restore() {
++        g_bp = bp;
++        g_fifo.in.readpos = fifo_readpos;
++        g_core.WaitingOnIPUTo = waiting_to;
++        g_regs.ctrl = ctrl;
++        g_regs.top = top;
++        g_cbp = cbp;
++        g_bitpos = bitpos;
++        g_dump_pos = dump_pos;
++        g_dump_paused = dump_paused;
++        g_dump_pending.clear();
++        open = false;
++    }
++    void keep() {
++        if (!open) return;
++        open = false;
++        g_dump_paused = dump_paused;
++        if (!g_dump_pending.empty()) {
++            if (!g_csc_active) {
++                if (std::FILE *const file = dump_bits_file()) std::fwrite(g_dump_pending.data(), 1, g_dump_pending.size(), file);
++            }
++            g_dump_pending.clear();
++        }
++        dump_bits_flush_to(g_bitpos / 8);
++    }
++    ~IPUInputSnapshot() {
++        if (open) keep();
++    }
++};
++
++bool idecEndBeforeOutput() {
++    IPUInputSnapshot snap;
++    snap.save();
++    if (getword()) {
++        const u16 code = static_cast<u16>(ubits(16));
++        const u32 code11 = ubits(11);
++        if (code < 0x0300 && code11 != 8 && code11 != 15) {
++            finishmpeg2sliceIDEC();
++            if (ipu_end_scan() && ipu_load_top()) {
++                snap.keep();
++                return true;
++            }
++        }
++    }
++    snap.restore();
++    return false;
++}
++
++bool bdecEndBeforeOutput() {
++    IPUInputSnapshot snap;
++    snap.save();
++    if (ipu_end_scan() && ipu_load_top()) {
++        snap.keep();
+         return true;
+-    } catch (const NeedData &) {
+-        ++g_stalls;
+-        g_bit = bit;
+-        std::memcpy(g_dc, dc, sizeof dc);
+-        g_out.cut(out);
+-        return false;
+     }
++    snap.restore();
++    return false;
+ }
+ 
+-bool run_idec() {
+-    const bool dtd = (g_command >> 24) & 1u, rgb16 = (g_command >> 27) & 1u;
+-    for (;;) {
+-        bool ok = true;
+-        switch (g_phase) {
+-        case 0:
+-            ok = atomic([&] { skip(g_command & 0x3Fu); });
+-            if (ok) g_phase = 1;
+-            break;
+-        case 1:
+-            ok = atomic([&] {
+-                const std::uint32_t type = decode(tables().mb_i) & 0xFFFFu;
+-                const bool field = dtd && get(1);
+-                std::uint32_t qsc = g_qsc;
+-                if (type & 0x10u) qsc = get(5);
+-                std::int16_t raw[384];
+-                decode_macroblock(raw, true, field, g_first, qsc);
+-                std::uint8_t raw8[384];
+-                for (int i = 0; i < 384; ++i) raw8[i] = static_cast<std::uint8_t>(std::clamp<int>(raw[i], 0, 255));
+-                convert(raw8, rgb16);
+-                g_qsc = qsc;
+-            });
+-            if (ok) {
+-                g_first = false;
+-                g_phase = 2;
+-            }
+-            break;
+-        case 2:
+-            ok = atomic([&] {
+-                std::size_t avail;
+-                const std::uint32_t next = peek_soft(8, avail);
+-                if (avail < 8) throw NeedData{};
+-                if (next == 0) {
+-                    g_bit = (g_bit + 7) & ~std::size_t{7};
+-                    g_phase = 3;
+-                    return;
++
++// ---------------------------------------------------------------------------------------
++// IDEC (whole intra slice) and BDEC (one macroblock)
++// ---------------------------------------------------------------------------------------
++
++bool mpeg2sliceIDEC() {
++    u16 code;
++    switch (g_cmd.pos[0]) {
++    case 0:
++        g_dec.dc_dct_pred[0] = g_dec.dc_dct_pred[1] = g_dec.dc_dct_pred[2] = static_cast<s16>(128 << g_dec.intra_dc_precision);
++        g_regs.top = 0;
++        g_regs.ctrl &= ~kEcd;
++        [[fallthrough]];
++
++    case 1:
++        g_cmd.pos[0] = 1;
++        if (!bp_fill_buffer(32)) return false;
++        [[fallthrough]];
++
++    case 2:
++        g_cmd.pos[0] = 2;
++        while (1) {
++            Macroblock8 &mb8 = g_dec.mb8;
++            int DCT_offset, DCT_stride;
++            const MBAtab *mba;
++
++            switch (g_cmd.pos[1]) {
++            case 0:
++                g_dec.macroblock_modes = GetMacroblockModes();
++                if (!g_dec.macroblock_modes) {
++                    g_regs.ctrl |= kEcd;
++                    finishmpeg2sliceIDEC();
++                    goto idec_load_top;
+                 }
+-                std::uint32_t v;
+-                do v = decode(tables().mbai) & 0xFFFFu;
+-                while (v == 0x22u || v == 0x23u);
+-                g_phase = 1;
+-            });
+-            break;
+-        case 3:
+-            ok = atomic([&] {
+-                for (;;) {
+-                    std::size_t avail;
+-                    const std::uint32_t code = peek_soft(24, avail);
+-                    if (avail < 24 || code == 1) {
+-                        g_phase = 4;
+-                        return;
++                if (g_dec.macroblock_modes & MACROBLOCK_QUANT) {
++                    const int quantizer_scale_code = static_cast<int>(getbits(5));
++                    if (g_dec.q_scale_type)
++                        g_dec.quantizer_scale = kNonLinearScale[quantizer_scale_code];
++                    else
++                        g_dec.quantizer_scale = quantizer_scale_code << 1;
++                }
++                g_dec.coded_block_pattern = 0x3F;  // all 6 blocks
++                std::memset(&mb8, 0, sizeof mb8);
++                [[fallthrough]];
++
++            case 1:
++                g_cmd.pos[1] = 1;
++                if (g_dec.macroblock_modes & DCT_TYPE_INTERLACED) {
++                    DCT_offset = 16;
++                    DCT_stride = 32;
++                } else {
++                    DCT_offset = 128;
++                    DCT_stride = 16;
++                }
++
++                switch (g_cmd.pos[2]) {
++                case 0:
++                case 1:
++                    if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y), DCT_stride, g_cmd.pos[2] == 1)) {
++                        g_cmd.pos[2] = 1;
++                        return false;
++                    }
++                    [[fallthrough]];
++                case 2:
++                    if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y) + 8, DCT_stride, g_cmd.pos[2] == 2)) {
++                        g_cmd.pos[2] = 2;
++                        return false;
++                    }
++                    [[fallthrough]];
++                case 3:
++                    if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y) + DCT_offset, DCT_stride, g_cmd.pos[2] == 3)) {
++                        g_cmd.pos[2] = 3;
++                        return false;
++                    }
++                    [[fallthrough]];
++                case 4:
++                    if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y) + DCT_offset + 8, DCT_stride, g_cmd.pos[2] == 4)) {
++                        g_cmd.pos[2] = 4;
++                        return false;
+                     }
+-                    if (code != 0) throw BadCode{};
+-                    g_bit += 8;
++                    [[fallthrough]];
++                case 5:
++                    if (!slice_intra_DCT(1, reinterpret_cast<u8 *>(mb8.Cb), 8, g_cmd.pos[2] == 5)) {
++                        g_cmd.pos[2] = 5;
++                        return false;
++                    }
++                    [[fallthrough]];
++                case 6:
++                    if (!slice_intra_DCT(2, reinterpret_cast<u8 *>(mb8.Cr), 8, g_cmd.pos[2] == 6)) {
++                        g_cmd.pos[2] = 6;
++                        return false;
++                    }
++                    break;
++                case 7:  // decoded, waiting for the output stage
++                    break;
+                 }
+-            });
+-            break;
+-        default:
+-            g_ctrl |= kScd;
+-            return true;
++
++                if (!ipu_output_idle()) {
++                    g_cmd.pos[2] = 7;
++                    return false;
++                }
++
++                std::memset(&g_dec.rgb32, 0, sizeof g_dec.rgb32);
++                ipu_csc(g_dec.sgn);
++                if (g_dec.ofm == 0) {
++                    dec_set_output_to(g_dec.rgb32);
++                } else {
++                    ipu_dither(g_dec.dte);
++                    dec_set_output_to(g_dec.rgb16);
++                }
++                g_core.OutMBQW = g_dec.ipu0_data;
++                g_cmd.pos[1] = 2;
++                if (idecEndBeforeOutput()) {
++                    g_mba_count = 0;
++                    return true;
++                }
++                [[fallthrough]];
++
++            case 2: {
++                if (!ipu_output_macroblock()) {
++                    g_cmd.pos[1] = 2;
++                    return false;
++                }
++                ipu_output_end_macroblock();
++                g_mba_count = 0;
++            }
++                [[fallthrough]];
++
++            case 3:
++                while (1) {
++                    if (!getword()) {
++                        g_cmd.pos[1] = 3;
++                        return false;
++                    }
++                    code = static_cast<u16>(ubits(16));
++                    if (code >= 0x1000) {
++                        mba = MBA.mba5 + (ubits(5) - 2);
++                        break;
++                    } else if (code >= 0x0300) {
++                        mba = MBA.mba11 + (ubits(11) - 24);
++                        break;
++                    } else {
++                        switch (ubits(11)) {
++                        case 8:  // macroblock_escape
++                            g_mba_count += 33;
++                            [[fallthrough]];
++                        case 15:  // macroblock_stuffing (MPEG1 only)
++                            dumpbits(11);
++                            continue;
++                        default:
++                            goto finish_idec;
++                        }
++                    }
++                }
++                dumpbits(mba->len);
++                g_mba_count += mba->mba;
++                if (g_mba_count) {
++                    g_dec.dc_dct_pred[0] = g_dec.dc_dct_pred[1] = g_dec.dc_dct_pred[2] = static_cast<s16>(128 << g_dec.intra_dc_precision);
++                }
++                [[fallthrough]];
++
++            case 4:
++                if (!getword()) {
++                    g_cmd.pos[1] = 4;
++                    return false;
++                }
++                break;
++            }
++
++            g_cmd.pos[1] = 0;
++            g_cmd.pos[2] = 0;
++        }
++
++    finish_idec:
++        finishmpeg2sliceIDEC();
++        [[fallthrough]];
++
++    case 3:
++        if (!ipu_end_scan()) {
++            g_cmd.pos[0] = 3;
++            return false;
+         }
+-        if (!ok) return false;
+-        commit();
++        [[fallthrough]];
++
++    case 4:
++    idec_load_top:
++        if (!ipu_load_top()) {
++            g_cmd.pos[0] = 4;
++            return false;
++        }
++        break;
+     }
++
++    return true;
+ }
+ 
+-bool run_command() {
+-    const std::uint32_t cmd = g_command;
+-    switch (cmd >> 28) {
+-    case kBclr:
+-        dump_bits_to((g_bit + 7) / 8);
+-        g_in.clear();
+-        g_bit = cmd & 0x7Fu;
+-        g_dump_pos = g_bit / 8;
+-        return true;
+-    case kIdec:
+-        return run_idec();
+-    case kBdec: {
+-        const bool ok = atomic([&] {
+-            skip(cmd & 0x3Fu);
+-            std::int16_t raw[384];
+-            const bool intra = (cmd >> 27) & 1u;
+-            decode_macroblock(raw, intra, (cmd >> 25) & 1u, (cmd >> 26) & 1u, (cmd >> 16) & 0x1Fu);
+-            // An intra macroblock comes out as pixels, saturated to 0..255 (MPEG-2 video, ISO/IEC 13818-2: a reconstructed block is
+-            // saturated to 0..255, and an intra block has no prediction to add; IDEC does the same before its colour conversion); only
+-            // a non-intra one is a signed difference. Games that pack BDEC's intra output straight to bytes got the IDCT's small
+-            // negative ringing as large values (a report for Ace Combat 04's briefing video, its "VERSION" text: -28 packed as 228).
+-            if (intra)
+-                for (std::int16_t &v : raw) v = static_cast<std::int16_t>(std::clamp<int>(v, 0, 255));
+-            emit_raw16(raw);
+-        });
+-        if (!ok) return false;
+-        commit();
+-        if (start_code_follows()) {
+-            g_ctrl |= kScd;
+-            g_interrupt = false;
++bool mpeg2_slice() {
++    int DCT_offset, DCT_stride;
++    Macroblock8 &mb8 = g_dec.mb8;
++    Macroblock16 &mb16 = g_dec.mb16;
++
++    switch (g_cmd.pos[0]) {
++    case 0:
++        if (g_dec.dcr) {
++            g_dec.dc_dct_pred[0] = g_dec.dc_dct_pred[1] = g_dec.dc_dct_pred[2] = static_cast<s16>(128 << g_dec.intra_dc_precision);
+         }
+-        return true;
+-    }
+-    case kVdec: {
+-        const bool ok = atomic([&] {
+-            skip(cmd & 0x3Fu);
+-            const Lookup *table = nullptr;
+-            switch ((cmd >> 26) & 3u) {
+-            case 0: table = &tables().mbai; break;
++        g_regs.ctrl &= ~kEcd;
++        g_regs.top = 0;
++        std::memset(&mb8, 0, sizeof mb8);
++        std::memset(&mb16, 0, sizeof mb16);
++        [[fallthrough]];
++
++    case 1:
++        if (!bp_fill_buffer(32)) {
++            g_cmd.pos[0] = 1;
++            return false;
++        }
++        [[fallthrough]];
++
++    case 2:
++        g_cmd.pos[0] = 2;
++        if (g_dec.macroblock_modes & DCT_TYPE_INTERLACED) {
++            DCT_offset = 16;
++            DCT_stride = 32;
++        } else {
++            DCT_offset = 128;
++            DCT_stride = 16;
++        }
++
++        if (g_dec.macroblock_modes & MACROBLOCK_INTRA) {
++            switch (g_cmd.pos[1]) {
++            case 0:
++                g_dec.coded_block_pattern = 0x3F;
++                [[fallthrough]];
+             case 1:
+-                switch (picture_type()) {
+-                case 1: table = &tables().mb_i; break;
+-                case 2: table = &tables().mb_p; break;
+-                case 3: table = &tables().mb_b; break;
+-                default: throw BadCode{};
++                if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y), DCT_stride, g_cmd.pos[1] == 1)) {
++                    g_cmd.pos[1] = 1;
++                    return false;
++                }
++                [[fallthrough]];
++            case 2:
++                if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y) + 8, DCT_stride, g_cmd.pos[1] == 2)) {
++                    g_cmd.pos[1] = 2;
++                    return false;
++                }
++                [[fallthrough]];
++            case 3:
++                if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y) + DCT_offset, DCT_stride, g_cmd.pos[1] == 3)) {
++                    g_cmd.pos[1] = 3;
++                    return false;
++                }
++                [[fallthrough]];
++            case 4:
++                if (!slice_intra_DCT(0, reinterpret_cast<u8 *>(mb8.Y) + DCT_offset + 8, DCT_stride, g_cmd.pos[1] == 4)) {
++                    g_cmd.pos[1] = 4;
++                    return false;
++                }
++                [[fallthrough]];
++            case 5:
++                if (!slice_intra_DCT(1, reinterpret_cast<u8 *>(mb8.Cb), 8, g_cmd.pos[1] == 5)) {
++                    g_cmd.pos[1] = 5;
++                    return false;
++                }
++                [[fallthrough]];
++            case 6:
++                if (!slice_intra_DCT(2, reinterpret_cast<u8 *>(mb8.Cr), 8, g_cmd.pos[1] == 6)) {
++                    g_cmd.pos[1] = 6;
++                    return false;
+                 }
+                 break;
+-            case 2: table = &tables().motion; break;
+-            default: table = &tables().dmv; break;
+             }
+-            g_result = decode(*table);
+-        });
+-        if (ok) commit();
+-        return ok;
+-    }
+-    case kFdec: {
+-        // A player that ends a film looks for the sequence end code (00 00 01 B7) with FDEC, and waits for the IPU to be idle OR for
+-        // ECD in IPU_CTRL (Robotech: Battlecry's film player does). When the end code is at the read position, or where this
+-        // command's result will be taken from, ECD is set at once: the command itself may then wait for bits behind the end of the
+-        // last film, which nothing sends (the stream ends with the code).
+-        for (const std::size_t at : {g_bit, g_bit + (cmd & 0x3Fu)})
+-            if (g_in.size() * 8 >= at + 32 && bits_at(at, 32) == 0x1B7u) g_ctrl |= kEcd;
+-        const bool ok = atomic([&] {
+-            skip(cmd & 0x3Fu);
+-            g_result = peek(32);
+-        });
+-        if (ok) commit();
+-        return ok;
+-    }
+-    case kSetiq: {
+-        std::uint8_t *matrix = (cmd >> 27) & 1u ? g_nonintra_iq : g_intra_iq;
+-        std::uint8_t values[64];
+-        const bool ok = atomic([&] {
+-            skip(cmd & 0x3Fu);
+-            for (std::uint8_t &v : values) v = static_cast<std::uint8_t>(get(8));
+-        });
+-        if (!ok) return false;
+-        for (int k = 0; k < 64; ++k) matrix[kZigzag[k]] = values[k];
+-        commit();
+-        return true;
++
++            // Copy macroblock8 to macroblock16 without sign extension.
++            const u8 *s = reinterpret_cast<const u8 *>(&mb8);
++            u16 *d = reinterpret_cast<u16 *>(&mb16);
++            for (int i = 0; i < 384; ++i) d[i] = s[i];
++        } else {
++            if (g_dec.macroblock_modes & MACROBLOCK_PATTERN) {
++                switch (g_cmd.pos[1]) {
++                case 0: {
++                    const CBPtab *tab;
++                    const u16 code = static_cast<u16>(ubits(16));
++                    if (code >= 0x2000)
++                        tab = CBP_7 + (ubits(7) - 16);
++                    else
++                        tab = CBP_9 + ubits(9);
++                    dumpbits(tab->len);
++                    g_dec.coded_block_pattern = tab->cbp;
++                }
++                    [[fallthrough]];
++                case 1:
++                    if (g_dec.coded_block_pattern & 0x20) {
++                        if (!slice_non_intra_DCT(reinterpret_cast<s16 *>(mb16.Y), DCT_stride, g_cmd.pos[1] == 1)) {
++                            g_cmd.pos[1] = 1;
++                            return false;
++                        }
++                    }
++                    [[fallthrough]];
++                case 2:
++                    if (g_dec.coded_block_pattern & 0x10) {
++                        if (!slice_non_intra_DCT(reinterpret_cast<s16 *>(mb16.Y) + 8, DCT_stride, g_cmd.pos[1] == 2)) {
++                            g_cmd.pos[1] = 2;
++                            return false;
++                        }
++                    }
++                    [[fallthrough]];
++                case 3:
++                    if (g_dec.coded_block_pattern & 0x08) {
++                        if (!slice_non_intra_DCT(reinterpret_cast<s16 *>(mb16.Y) + DCT_offset, DCT_stride, g_cmd.pos[1] == 3)) {
++                            g_cmd.pos[1] = 3;
++                            return false;
++                        }
++                    }
++                    [[fallthrough]];
++                case 4:
++                    if (g_dec.coded_block_pattern & 0x04) {
++                        if (!slice_non_intra_DCT(reinterpret_cast<s16 *>(mb16.Y) + DCT_offset + 8, DCT_stride, g_cmd.pos[1] == 4)) {
++                            g_cmd.pos[1] = 4;
++                            return false;
++                        }
++                    }
++                    [[fallthrough]];
++                case 5:
++                    if (g_dec.coded_block_pattern & 0x2) {
++                        if (!slice_non_intra_DCT(reinterpret_cast<s16 *>(mb16.Cb), 8, g_cmd.pos[1] == 5)) {
++                            g_cmd.pos[1] = 5;
++                            return false;
++                        }
++                    }
++                    [[fallthrough]];
++                case 6:
++                    if (g_dec.coded_block_pattern & 0x1) {
++                        if (!slice_non_intra_DCT(reinterpret_cast<s16 *>(mb16.Cr), 8, g_cmd.pos[1] == 6)) {
++                            g_cmd.pos[1] = 6;
++                            return false;
++                        }
++                    }
++                    break;
++                }
++            }
++        }
++
++        // Send the macroblock via fromIPU.
++        g_regs.ctrl &= ~kScd;
++        g_cbp = g_dec.coded_block_pattern;
++        dec_set_output_to(mb16);
++        g_core.OutMBQW = g_dec.ipu0_data;
++        if (bdecEndBeforeOutput()) {
++            g_mba_count = 0;
++            return true;
++        }
++        [[fallthrough]];
++
++    case 3:
++        if (!ipu_output_macroblock()) {
++            g_cmd.pos[0] = 3;
++            return false;
++        }
++        ipu_output_end_macroblock();
++        g_mba_count = 0;
++        [[fallthrough]];
++
++    case 4:
++        if (!ipu_end_scan()) {
++            g_cmd.pos[0] = 4;
++            return false;
++        }
++        [[fallthrough]];
++
++    case 5:
++        if (!ipu_load_top()) {
++            g_cmd.pos[0] = 5;
++            return false;
++        }
++        break;
++    }
++
++    return true;
++}
++
++
++// ---------------------------------------------------------------------------------------
++// VDEC, FDEC, SETIQ, SETVQ, CSC, PACK
++// ---------------------------------------------------------------------------------------
++
++bool ipu_vdec(u32 val) {
++    switch (g_cmd.pos[0]) {
++    case 0: {
++        if (!bp_fill_buffer(32)) return false;
++        switch ((val >> 26) & 3) {
++        case 0:  // Macroblock Address Increment
++            g_dec.mpeg1 = (g_regs.ctrl >> 23) & 1;
++            g_regs.cmd_data = static_cast<u32>(get_macroblock_address_increment());
++            break;
++        case 1:  // Macroblock Type
++            g_dec.frame_pred_frame_dct = 1;
++            g_dec.coding_type = ((g_regs.ctrl >> 24) & 7) > 0 ? static_cast<int>((g_regs.ctrl >> 24) & 7) : 1;
++            {
++                u32 len = 0;
++                if (g_dec.coding_type == I_TYPE) {
++                    const u32 code = ubits(2);
++                    if (code) len = MB_I[code >> 1].len;
++                } else if (g_dec.coding_type == P_TYPE) {
++                    const u32 code = ubits(6);
++                    if (code) len = MB_P[code >> 1].len;
++                }
++                u32 modes = static_cast<u32>(GetMacroblockModes());
++                if (modes && len) modes = (modes & 0xFFFFu) | (len << 16);
++                g_regs.cmd_data = modes;
++            }
++            break;
++        case 2:  // Motion Code
++            {
++                const u16 code = static_cast<u16>(ubits(16));
++                if (code & 0x8000) {
++                    dumpbits(1);
++                    g_regs.cmd_data = 0x00010000;
++                } else {
++                    const MVtab *tab;
++                    if ((code & 0xf000) || ((code & 0xfc00) == 0x0c00))
++                        tab = MV_4 + ubits(4);
++                    else
++                        tab = MV_10 + ubits(10);
++                    const int delta = tab->delta + 1;
++                    dumpbits(tab->len);
++                    const int sign = sbits(1);
++                    dumpbits(1);
++                    g_regs.cmd_data = static_cast<u32>((((delta ^ sign) - sign) & 0xFFFF) | ((tab->len + 1) << 16));
++                }
++            }
++            break;
++        case 3:  // DMVector
++            {
++                const DMVtab *tab = DMV_2 + ubits(2);
++                dumpbits(tab->len);
++                g_regs.cmd_data = static_cast<u32>(tab->dmv) | (static_cast<u32>(tab->len) << 16);
++            }
++            break;
++        }
++        g_regs.ctrl = (g_regs.ctrl & ~kEcd) | (g_regs.cmd_data == 0 ? kEcd : 0);
++        [[fallthrough]];
+     }
+-    case kSetvq: {
+-        std::uint16_t values[16];
+-        const bool ok = atomic([&] {
+-            skip(cmd & 0x3Fu);
+-            for (std::uint16_t &v : values) v = static_cast<std::uint16_t>(get(16));
+-        });
+-        if (!ok) return false;
+-        std::memcpy(g_vqclut, values, sizeof values);
+-        commit();
++    case 1: {
++        u32 v;
++        if (!peek32(v)) {
++            g_cmd.pos[0] = 1;
++            return false;
++        }
++        g_regs.top = v;
+         return true;
+     }
+-    case kCsc:
+-        dump_bits_to((g_bit + 7) / 8);
++    }
++    return false;
++}
++
++bool ipu_fdec(u32) {
++    u32 v;
++    if (!peek32(v)) return false;
++    g_regs.cmd_data = v;
++    g_regs.top = v;
++    return true;
++}
++
++bool ipu_setiq(u32 val) {
++    if ((val >> 27) & 1) {
++        u8 *niq = g_dec.niq;
++        for (; g_cmd.pos[0] < 8; ++g_cmd.pos[0]) {
++            if (!getbits64_bytes(niq + 8 * g_cmd.pos[0], true)) return false;
++            ipu_table_timing(4);
++        }
++    } else {
++        u8 *iq = g_dec.iq;
++        for (; g_cmd.pos[0] < 8; ++g_cmd.pos[0]) {
++            if (!getbits64_bytes(iq + 8 * g_cmd.pos[0], true)) return false;
++            ipu_table_timing(4);
++        }
++    }
++    if (ipu_wait_until(g_core.NextOutputCycle)) return false;
++    return true;
++}
++
++bool ipu_setvq(u32) {
++    for (; g_cmd.pos[0] < 4; ++g_cmd.pos[0]) {
++        if (!getbits64_bytes(reinterpret_cast<u8 *>(g_vqclut) + 8 * g_cmd.pos[0], true)) return false;
++        ipu_table_timing(2);
++    }
++    if (ipu_wait_until(g_core.NextOutputCycle)) return false;
++    return true;
++}
++
++struct CscDumpGuard {
++    CscDumpGuard() {
++        // Flush up to the current byte before the raw macroblocks start being consumed.
++        dump_bits_flush_to((g_bitpos + 7) / 8);
+         g_csc_active = true;
+-        while (g_count) {
+-            std::uint8_t raw[384];
+-            const bool ok = atomic([&] {
+-                convert(get_bytes(raw, sizeof raw), (cmd >> 27) & 1u);
+-            });
+-            if (!ok) {
+-                g_csc_active = false;
+-                g_dump_pos = (g_bit + 7) / 8;
++    }
++    ~CscDumpGuard() {
++        g_csc_active = false;
++        const u64 used = (g_bitpos + 7) / 8;
++        if (used > g_dump_pos) g_dump_pos = used;
++    }
++};
++
++bool ipu_csc_cmd(u32 val) {
++    const int mbc = static_cast<int>(val & 0x7FFu);
++    const int ofm = static_cast<int>((val >> 27) & 1u);
++    const int dte = static_cast<int>((val >> 26) & 1u);
++    CscDumpGuard guard;
++
++    for (; g_cmd.index < mbc; ++g_cmd.index) {
++        for (; g_cmd.pos[0] < 48; ++g_cmd.pos[0]) {
++            if (!getbits64_bytes(reinterpret_cast<u8 *>(&g_dec.mb8) + 8 * g_cmd.pos[0], true)) return false;
++        }
++        if (!ipu_output_idle()) return false;
++        ipu_csc(0);
++        if (ofm) ipu_dither(dte);
++
++        if (g_cmd.index == mbc - 1 && g_cmd.pos[1] == 0) {
++            if (ofm)
++                dec_set_output_to(g_dec.rgb16);
++            else
++                dec_set_output_to(g_dec.rgb32);
++            g_core.OutMBQW = g_dec.ipu0_data;
++            return true;
++        }
++
++        const u32 total = ofm ? 32u : 64u;
++        const u8 *src = ofm ? reinterpret_cast<const u8 *>(&g_dec.rgb16) : reinterpret_cast<const u8 *>(&g_dec.rgb32);
++        g_core.OutMBQW = total;
++
++        while (static_cast<u32>(g_cmd.pos[1]) < total) {
++            const u32 can_transfer = ipu_output_transfer_waiting(static_cast<u32>(g_cmd.pos[1]));
++            if (!can_transfer) return false;
++            const u32 trans_qwc = std::min(can_transfer, total - static_cast<u32>(g_cmd.pos[1]));
++            const u32 read_qwc = static_cast<u32>(fifo_out_write(src + 16 * g_cmd.pos[1], trans_qwc));
++            g_cmd.pos[1] += static_cast<int>(read_qwc);
++            if (read_qwc < trans_qwc) {
++                g_core.WaitingOnIPUFrom = true;
+                 return false;
+             }
+-            commit();
+-            --g_count;
+         }
+-        g_csc_active = false;
+-        g_dump_pos = (g_bit + 7) / 8;
+-        return true;
+-    case kSetth:
+-        g_th0 = static_cast<std::uint16_t>(cmd & 0x1FFu);
+-        g_th1 = static_cast<std::uint16_t>((cmd >> 16) & 0x1FFu);
+-        return true;
++        ipu_output_end_macroblock();
++        g_cmd.pos[0] = 0;
++        g_cmd.pos[1] = 0;
++    }
++    return true;
++}
++
++bool ipu_pack_cmd(u32 val) {
++    const int mbc = static_cast<int>(val & 0x7FFu);
++    const int ofm = static_cast<int>((val >> 27) & 1u);
++    const int dte = static_cast<int>((val >> 26) & 1u);
++    const int total = ofm ? 32 : 8;
++    const u8 *out = ofm ? reinterpret_cast<const u8 *>(&g_dec.rgb16) : g_ipu_indx4;
++    const u32 chunk_cycles = ofm ? kPackChunkCyclesRGB16 : kPackChunkCyclesINDX4;
++
++    for (; g_cmd.index < mbc; ++g_cmd.index) {
++        for (; g_cmd.pos[0] < static_cast<int>(sizeof(MacroblockRgb32) / 8); ++g_cmd.pos[0]) {
++            if (!getbits64_bytes(reinterpret_cast<u8 *>(&g_dec.rgb32) + 8 * g_cmd.pos[0], true)) return false;
++            if (g_cmd.index == 0 && g_cmd.pos[0] == 0)
++                g_core.NextOutputCycle = now() + (ofm ? kPackFirstOutputCyclesRGB16 : kPackFirstOutputCyclesINDX4);
++        }
++
++        ipu_dither(dte);
++        if (!ofm) ipu_vq(g_ipu_indx4);
++
++        while (g_cmd.pos[1] < total) {
++            if (!g_core.OutProcessing) {
++                if (ipu_wait_until(g_core.NextOutputCycle)) return false;
++                if (static_cast<s64>(now() - g_core.NextOutputCycle) > static_cast<s64>(chunk_cycles)) g_core.NextOutputCycle = now();
++                g_core.OutProcessing = true;
++                g_core.OutChunkLate = false;
++            }
++            const int chunk_end = (g_cmd.pos[1] & ~7) + 8;
++            g_cmd.pos[1] += fifo_out_write(out + 16 * g_cmd.pos[1], static_cast<u32>(chunk_end - g_cmd.pos[1]));
++            if (g_cmd.pos[1] < chunk_end) {
++                g_core.OutChunkLate = true;
++                g_core.WaitingOnIPUFrom = true;
++                return false;
++            }
++            g_core.OutProcessing = false;
++            g_core.NextOutputCycle = (g_core.OutChunkLate ? now() : g_core.NextOutputCycle) + chunk_cycles;
++        }
++
++        g_cmd.pos[0] = 0;
++        g_cmd.pos[1] = 0;
++    }
++    return true;
++}
++
++bool ipu_run_command() {
++    switch (g_cmd.current >> 28) {
++    case 1:  // IDEC
++        if (!mpeg2sliceIDEC()) return false;
++        g_core.Draining = true;
++        break;
++    case 2:  // BDEC
++        if (!ipu_output_idle()) return false;
++        if (!mpeg2_slice()) return false;
++        g_core.Draining = true;
++        break;
++    case 3:  // VDEC
++        if (!ipu_vdec(g_cmd.current)) return false;
++        break;
++    case 4:  // FDEC
++        if (!ipu_fdec(g_cmd.current)) return false;
++        break;
++    case 5:  // SETIQ
++        if (!ipu_setiq(g_cmd.current)) return false;
++        ipu_table_tail_wait();
++        break;
++    case 6:  // SETVQ
++        if (!ipu_setvq(g_cmd.current)) return false;
++        ipu_table_tail_wait();
++        break;
++    case 7:  // CSC
++        if (!ipu_csc_cmd(g_cmd.current)) return false;
++        g_core.Draining = true;
++        break;
++    case 8:  // PACK
++        if (!ipu_pack_cmd(g_cmd.current)) return false;
++        break;
+     default:
+-        std::fprintf(stderr, "[ipu] command 0x%08X is not implemented\n", cmd);
++        std::fprintf(stderr, "[ipu] command 0x%08X is not implemented\n", g_cmd.current);
+         return true;
+     }
++    return true;
+ }
+ 
+-void drain() {
+-    if (g_out_held) return;
+-    while (g_out_pos + 16 <= g_out.size()) {
+-        const std::size_t done = dmac::ipu_push_many(g_out.data() + g_out_pos, (g_out.size() - g_out_pos) / 16);
+-        if (!done) break;
+-        g_out_pos += done * 16;
+-        g_out_qwords += done;
+-    }
+-    if (g_out_pos == g_out.size()) {
+-        g_out.clear();
+-        g_out_pos = 0;
++struct WorkerSnap {
++    u32 ctrl, cmd_busy, topbusy, top, cmd_data;
++    u64 bitpos;
++    u32 bp, ifc, fp;
++    int index;
++    int pos[6];
++    u32 current;
++    u32 ipu0_data, ipu0_idx;
++    bool data_requested, waiting_from, waiting_to, out_processing, out_has_macroblock, draining, out_chunk_late, table_tail;
++    u64 next_output_cycle, out_processing_start_cycle, from_ipu_drain_end;
++    u32 out_mb_cycles, out_mb_qw, out_idle_cycles;
++    int in_readpos, in_writepos, out_readpos, out_writepos;
++
++    bool operator==(const WorkerSnap &o) const {
++        return ctrl == o.ctrl && cmd_busy == o.cmd_busy && topbusy == o.topbusy && top == o.top && cmd_data == o.cmd_data && bitpos == o.bitpos &&
++               bp == o.bp && ifc == o.ifc && fp == o.fp && index == o.index && std::memcmp(pos, o.pos, sizeof pos) == 0 &&
++               current == o.current && ipu0_data == o.ipu0_data && ipu0_idx == o.ipu0_idx && data_requested == o.data_requested &&
++               waiting_from == o.waiting_from && waiting_to == o.waiting_to && out_processing == o.out_processing &&
++               out_has_macroblock == o.out_has_macroblock && draining == o.draining && out_chunk_late == o.out_chunk_late &&
++               table_tail == o.table_tail && next_output_cycle == o.next_output_cycle &&
++               out_processing_start_cycle == o.out_processing_start_cycle && from_ipu_drain_end == o.from_ipu_drain_end &&
++               out_mb_cycles == o.out_mb_cycles && out_mb_qw == o.out_mb_qw && out_idle_cycles == o.out_idle_cycles &&
++               in_readpos == o.in_readpos && in_writepos == o.in_writepos && out_readpos == o.out_readpos &&
++               out_writepos == o.out_writepos;
+     }
++};
++
++WorkerSnap take_worker_snap() {
++    WorkerSnap s{};
++    s.ctrl = g_regs.ctrl;
++    s.cmd_busy = g_regs.cmd_busy;
++    s.topbusy = g_regs.topbusy;
++    s.top = g_regs.top;
++    s.cmd_data = g_regs.cmd_data;
++    s.bitpos = g_bitpos;
++    s.bp = g_bp.BP;
++    s.ifc = g_bp.IFC;
++    s.fp = g_bp.FP;
++    s.index = g_cmd.index;
++    std::memcpy(s.pos, g_cmd.pos, sizeof s.pos);
++    s.current = g_cmd.current;
++    s.ipu0_data = g_dec.ipu0_data;
++    s.ipu0_idx = g_dec.ipu0_idx;
++    s.data_requested = g_core.DataRequested;
++    s.waiting_from = g_core.WaitingOnIPUFrom;
++    s.waiting_to = g_core.WaitingOnIPUTo;
++    s.out_processing = g_core.OutProcessing;
++    s.out_has_macroblock = g_core.OutHasMacroBlock;
++    s.draining = g_core.Draining;
++    s.out_chunk_late = g_core.OutChunkLate;
++    s.table_tail = g_core.TableTailCycles;
++    s.next_output_cycle = g_core.NextOutputCycle;
++    s.out_processing_start_cycle = g_core.OutProcessingStartCycle;
++    s.from_ipu_drain_end = g_core.FromIPUDrainEnd;
++    s.out_mb_cycles = g_core.OutMBCycles;
++    s.out_mb_qw = g_core.OutMBQW;
++    s.out_idle_cycles = g_core.OutIdleCycles;
++    s.in_readpos = g_fifo.in.readpos;
++    s.in_writepos = g_fifo.in.writepos;
++    s.out_readpos = g_fifo.out.readpos;
++    s.out_writepos = g_fifo.out.writepos;
++    return s;
+ }
+ 
+-void step() {
+-    if (g_busy && g_decoding) {
+-        try {
+-            g_starved = !run_command();
+-            if (!g_starved) g_decoding = false;
+-        } catch (const BadCode &) {
+-            static int shown = 0;
+-            if (shown++ < 8)
+-                std::fprintf(stderr, "[ipu] bad code in command 0x%08X (frame %llu, bit %zu of %zu, next %08X %08X, picture type %u)\n", g_command,
+-                             static_cast<unsigned long long>(ps2::frames_run()), g_bit, g_in.size() * 8, bits_at(g_bit, 32), bits_at(g_bit + 32, 32),
+-                             picture_type());
+-            g_ctrl |= kEcd;
+-            g_decoding = false;
+-            g_busy = false;
++bool ipu_worker_step() {
++    if (!(g_regs.ctrl & kCtrlBusy)) return false;
++    const WorkerSnap before = take_worker_snap();
++
++    for (int pass = 0; pass < 2; ++pass) {
++        if (g_regs.cmd_busy && ipu_run_command()) {
++            g_regs.topbusy = 0;
++            g_regs.cmd_busy = 0;
+         }
++        if (!g_core.Draining) break;
++        const bool had_output = g_dec.ipu0_data != 0;
++        if (ipu_drain_output()) g_core.Draining = false;
++        if (!g_regs.cmd_busy || !had_output || g_dec.ipu0_data) break;
++    }
++
++    if (g_regs.cmd_busy || g_core.Draining) return !(take_worker_snap() == before);
++
++    if (g_core.TableTailCycles) {
++        if (ipu_wait_until(g_core.NextOutputCycle)) return true;
++        g_core.TableTailCycles = false;
+     }
+-    drain();
+-    if (g_busy && !g_decoding && g_out.empty()) {
+-        g_busy = false;
+-        if (g_interrupt) hw::intc_raise(8);
++
++    g_regs.ctrl &= ~kCtrlBusy;
++    hw::intc_raise(8);
++    return true;
++}
++
++
++// ---------------------------------------------------------------------------------------
++// Registers, commands, resets and the synchronous pump
++// ---------------------------------------------------------------------------------------
++
++bool output_pending() {
++    return ctrl_ofc() > 0 || g_dec.ipu0_data != 0 || g_core.Draining || (g_regs.ctrl & kCtrlBusy) != 0;
++}
++
++// How many QWs of the output FIFO go to memory now. The FIFO is read in the same way as IPU_Fifo_Output::read, but copied into a
++// flat buffer first so the DMA sees one contiguous run.
++u32 drain_output(u32 limit) {
++    if (g_out_held) return 0;
++    u32 total = 0;
++    while (total < limit && ctrl_ofc() > 0) {
++        const u32 n = std::min<u32>(std::min<u32>(ctrl_ofc(), limit - total), 8u);
++        u8 temp[128];
++        const int first_words = std::min(32 - g_fifo.out.readpos, static_cast<int>(n << 2));
++        const int second_words = static_cast<int>(n << 2) - first_words;
++        std::memcpy(temp, &g_fifo.out.data[g_fifo.out.readpos], static_cast<std::size_t>(first_words) << 2);
++        if (second_words) std::memcpy(temp + (static_cast<std::size_t>(first_words) << 2), &g_fifo.out.data[0], static_cast<std::size_t>(second_words) << 2);
++        const u32 pushed = static_cast<u32>(dmac::ipu_push_many(temp, n));
++        if (!pushed) break;
++        g_fifo.out.readpos = (g_fifo.out.readpos + static_cast<int>(pushed << 2)) & 31;
++        ctrl_set_ofc(ctrl_ofc() - pushed);
++        g_out_qwords += pushed;
++        total += pushed;
++        g_core.FromIPUDrainEnd = now() + static_cast<u64>(pushed) * 8u;
++    }
++    return total;
++}
++
++// The synchronous core: hands memory to the input FIFO, runs the command worker, and lets fromIPU take finished output. `out_limit`
++// leaves that many quadwords for the caller (the held end of a fromIPU transfer).
++void pump(u32 out_limit = 0xFFFFFFFFu) {
++    if (out_limit == 0) return;
++    for (;;) {
++        bool progress = false;
++        if (g_core.DataRequested && g_bp.IFC < 8) {
++            const u32 want = 8 - g_bp.IFC;
++            u8 tmp[128];
++            const std::size_t got = dmac::ipu_pull_many(tmp, want);
++            if (got) {
++                dump_input(tmp, got * 16);
++                dump_feed_src(2, tmp, got * 16);
++                g_feed_dma += got * 16;
++                fifo_in_write(tmp, static_cast<int>(got));
++                progress = true;
++            }
++        }
++        if (g_regs.ctrl & kCtrlBusy) {
++            if (ipu_worker_step())
++                progress = true;
++            else if (g_core.WaitingOnIPUTo || g_core.WaitingOnIPUFrom)
++                ++g_stalls;
++        }
++        if (!g_out_held) {
++            const u32 pushed = drain_output(out_limit);
++            if (pushed) {
++                progress = true;
++                out_limit -= pushed;
++            }
++        }
++        if (!progress || out_limit == 0) break;
+     }
+-    top_up();
+ }
+ 
+-// PS2_TRACE_IPU or PS2_TRACE_DMA: what becomes of a held fromIPU end, and IPU resets (#146: the logo's held end never showed up)
+ bool trace_hold() {
+     static const bool trace = std::getenv("PS2_TRACE_IPU") != nullptr || std::getenv("PS2_TRACE_DMA") != nullptr;
+     return trace;
+@@ -889,9 +2051,9 @@ bool trace_hold() {
+ void release_output() {
+     g_out_held = false;
+     if (trace_hold() && !(dmac::read(kD3Chcr) & 0x100u))
+-        std::fprintf(stderr, "[ipu] the held end of fromIPU is due, but the program stopped the channel (%zu qwords wait in the IPU)\n",
+-                     (g_out.size() - g_out_pos) / 16);
+-    step();
++        std::fprintf(stderr, "[ipu] the held end of fromIPU is due, but the program stopped the channel (%u qwords wait in the IPU)\n",
++                     ctrl_ofc() + g_dec.ipu0_data);
++    pump();
+ }
+ 
+ void cancel_held_output() {
+@@ -902,174 +2064,380 @@ void cancel_held_output() {
+     if (scheduled_at(kOutEvent) != UINT64_MAX) schedule(kOutEvent, UINT64_MAX, [] {});
+ }
+ 
+-// A fromIPU transfer that starts while the IPU already holds every quadword it will take (the program gave the command first and
+-// starts the channel behind it) would end here inside the CHCR write that starts it, before the program's next instruction. On the
+-// console the IPU's output FIFO holds 8 quadwords: the picture goes out only as fast as it is decoded and the bus takes it, so such a
+-// transfer ends long after its start, and a program may acknowledge and enable the channel's interrupt right behind the start.
+-// Harry Potter and the Prisoner of Azkaban (#146) does: its logo picture is 512 x 512 (65,536 quadwords, one more than a DMA
+-// count holds), it gives IDEC, starts fromIPU for the first half, and its fromIPU handler starts the second half. Ending at the start
+-// lost that interrupt, so the handler never ran for the logo; it started the stale second half much later, after the film's first
+-// colour conversion, and that transfer never ended: the film stopped at its first B-picture, waiting for it.
+-// So the data goes to memory at once, as before, all but the last quadword: that one, and with it the channel's end and its
+-// interrupt, comes 2 cycles a quadword later (the bus time, as the VIF1 read-back in dmac.cpp). The GIF chain the game starts
+-// behind it reads what is in memory right away and, under D_CTRL stall control (dmac.cpp), waits at D_STADR for that last
+-// quadword and for the second half, so it cannot end before both ends have reached the handler. A transfer the waiting output
+-// cannot fill still ends when a later command gives the rest, unchanged.
+-// The slice now running is cut to that end, so that a program that waits for it in a loop goes on when it comes. Without the cut it
+-// went on at the end of the slice, up to 20,000 cycles later. Devil May Cry's castle gate waits so for each of the 256 macroblocks of a
+-// film picture: 5.1 million cycles a picture, more than a refresh has, so one refresh in seven showed no new one
+-// (tests/ipu_out_slice.cpp). The 2 cycles a quadword are our plan for the end, not a value measured on a console; PCSX2 estimates 200
+-// to 330 cycles for a macroblock of 64 quadwords, and any of these leaves that game most of its refresh.
+-void hold_output_end() {
+-    const std::uint32_t qwc = dmac::read(kD3Qwc);
+-    const std::size_t waiting = (g_out.size() - g_out_pos) / 16;
+-    if (!qwc || waiting < qwc) return;
+-    const std::size_t done = qwc > 1 ? dmac::ipu_push_many(g_out.data() + g_out_pos, qwc - 1) : 0;
+-    g_out_pos += done * 16;
+-    g_out_qwords += done;
+-    g_out_held = true;
+-    const std::uint32_t cycles = 2 * qwc;
+-    schedule(kOutEvent, now() + cycles, release_output);
+-    cut_slice(cycles);
++void ipu_bclr(u32 val) {
++    dump_bits_flush_to((g_bitpos + 7) / 8);
++    fifo_in_clear();
++    std::memset(&g_bp, 0, sizeof g_bp);
++    g_bp.BP = val & 0x7Fu;
++    g_regs.cmd_busy = 0;
++    g_regs.ctrl &= ~kCtrlBusy;
++    g_bitpos = val & 0x7Fu;
++    g_dump_pos = g_bitpos / 8;
++    g_fifo_len = 0;
++    hw::intc_raise(8);
++}
++
++void ipu_idec(u32 val) {
++    g_regs.ctrl = (g_regs.ctrl & ~(7u << 24)) | (1u << 24);  // PCT = I_TYPE
++    g_dec.coding_type = 1;  // I_TYPE
++    g_dec.mpeg1 = static_cast<int>((g_regs.ctrl >> 23) & 1u);
++    g_dec.q_scale_type = static_cast<int>((g_regs.ctrl >> 22) & 1u);
++    g_dec.intra_vlc_format = static_cast<int>((g_regs.ctrl >> 21) & 1u);
++    g_dec.scantype = static_cast<int>((g_regs.ctrl >> 20) & 1u);
++    g_dec.intra_dc_precision = static_cast<int>((g_regs.ctrl >> 16) & 3u);
++    g_dec.quantizer_scale = static_cast<int>((val >> 16) & 0x1Fu);
++    g_dec.frame_pred_frame_dct = ((val >> 24) & 1u) ? 0 : 1;
++    g_dec.sgn = static_cast<int>((val >> 25) & 1u);
++    g_dec.dte = static_cast<int>((val >> 26) & 1u);
++    g_dec.ofm = static_cast<int>((val >> 27) & 1u);
++    g_dec.dcr = 1;
++}
++
++void ipu_bdec(u32 val) {
++    g_dec.coding_type = 1;  // I_TYPE
++    g_dec.mpeg1 = static_cast<int>((g_regs.ctrl >> 23) & 1u);
++    g_dec.q_scale_type = static_cast<int>((g_regs.ctrl >> 22) & 1u);
++    g_dec.intra_vlc_format = static_cast<int>((g_regs.ctrl >> 21) & 1u);
++    g_dec.scantype = static_cast<int>((g_regs.ctrl >> 20) & 1u);
++    g_dec.intra_dc_precision = static_cast<int>((g_regs.ctrl >> 16) & 3u);
++    const u32 qsc = (val >> 16) & 0x1Fu;
++    g_dec.quantizer_scale = g_dec.q_scale_type ? kNonLinearScale[qsc] : static_cast<int>(qsc << 1);
++    g_dec.macroblock_modes = ((val >> 25) & 1u) ? DCT_TYPE_INTERLACED : 0;
++    g_dec.dcr = static_cast<int>((val >> 26) & 1u);
++    g_dec.macroblock_modes |= ((val >> 27) & 1u) ? MACROBLOCK_INTRA : MACROBLOCK_PATTERN;
+ }
+ 
++void ipu_soft_reset() {
++    fifo_clear();
++    std::memset(&g_bp, 0, sizeof g_bp);
++    g_cbp = 0;
++    g_thresh[0] = g_thresh[1] = 0;
++    if (!g_dec.intra_dc_precision) {
++        g_dec.dc_dct_pred[0] = g_dec.dc_dct_pred[1] = g_dec.dc_dct_pred[2] = static_cast<s16>(128 << g_dec.intra_dc_precision);
++    }
++    g_regs.ctrl &= 0x07F33F00u;
++    g_regs.top = 0;
++    cmd_clear();
++    g_core.OutProcessing = false;
++    g_core.OutHasMacroBlock = false;
++    g_core.Draining = false;
++    g_core.TableTailCycles = false;
++    g_dec.ipu0_data = 0;
++    g_regs.cmd_busy = 0;
++    g_regs.cmd_data = 0;
++    g_bitpos = 0;
++    g_dump_pos = 0;
++    g_csc_active = false;
++    g_dump_paused = false;
++    g_dump_pending.clear();
++    g_fifo_len = 0;
++    cancel_held_output();
++    hw::intc_raise(8);
+ }
+ 
++bool ipu_accept_while_busy(u32 cmd) {
++    if (g_regs.cmd_busy) return false;
++    switch (g_cmd.current >> 28) {
++    case 1:  // IDEC
++    case 2:  // BDEC
++        return cmd == (g_cmd.current >> 28) || cmd == 3 || cmd == 4;
++    case 7:  // CSC
++        return cmd == 7;
++    case 5:  // SETIQ
++    case 6:  // SETVQ
++        return true;
++    case 3:  // VDEC
++    case 4:  // FDEC
++        return cmd == 3 || cmd == 4;
++    default:
++        return false;
++    }
++}
++
++void ipucmd_write(u32 val) {
++    const bool cmd_busy = (g_regs.ctrl & kCtrlBusy) != 0;
++    if (cmd_busy && !ipu_accept_while_busy(val >> 28)) return;
++
++    const bool synchronous_cmd = cmd_busy && !g_core.TableTailCycles;
++    g_regs.ctrl &= ~(kEcd | kScd);
++    cmd_clear();
++    g_cmd.current = val;
++    ++g_commands[val >> 28];
++    if (!synchronous_cmd) ipu_timing_begin(0, 0, 0);
++
++    switch (val >> 28) {
++    case 0:  // BCLR
++        ipu_bclr(val);
++        return;
++    case 9:  // SETTH
++        g_thresh[0] = static_cast<u16>(val & 0x1FFu);
++        g_thresh[1] = static_cast<u16>((val >> 16) & 0x1FFu);
++        hw::intc_raise(8);
++        g_regs.ctrl &= ~kCtrlBusy;
++        return;
++    case 1:  // IDEC
++        bp_advance(val & 0x3Fu);
++        ipu_idec(val);
++        if (!synchronous_cmd) ipu_timing_begin(kIdecFirstOutputCycles, g_dec.ofm ? kIdecCyclesRGB16 : kIdecCyclesRGB32, kIdecIdleCycles);
++        g_regs.topbusy = 0x80000000u;
++        break;
++    case 2:  // BDEC
++        bp_advance(val & 0x3Fu);
++        ipu_bdec(val);
++        if (!synchronous_cmd) ipu_timing_begin(kBdecFirstOutputCycles, 0, 0);
++        g_regs.topbusy = 0x80000000u;
++        break;
++    case 3:  // VDEC
++    case 4:  // FDEC
++        bp_advance(val & 0x3Fu);
++        g_regs.cmd_busy = kCmdBusy;
++        g_regs.topbusy = 0x80000000u;
++        break;
++    case 5:  // SETIQ
++        bp_advance(val & 0x3Fu);
++        break;
++    case 6:  // SETVQ
++        break;
++    case 7: {  // CSC
++        const bool ofm = ((val >> 27) & 1u) != 0;
++        if (!synchronous_cmd)
++            ipu_timing_begin(kCscFirstOutputCycles, ofm ? kCscCyclesRGB16 : kCscCyclesRGB32,
++                             ofm ? kCscIdleCyclesRGB16 : kCscIdleCyclesRGB32);
++        break;
++    }
++    case 8:  // PACK
++        break;
++    default:
++        break;
++    }
++
++    g_regs.cmd_busy = kCmdBusy;
++    g_regs.ctrl |= kCtrlBusy;
++    g_core.WaitingOnIPUFrom = false;
++    g_core.WaitingOnIPUTo = false;
++
++    // IDEC takes hundreds of cycles to produce its first macroblock. Holding a running fromIPU here keeps the decoded output from
++    // draining synchronously inside the IPU_CMD write into a transfer the program is about to reconfigure (Atelier Iris 2, #111).
++    if ((val >> 28) == 1 && !g_out_held && (dmac::read(kD3Chcr) & 0x100u)) {
++        g_out_held = true;
++        schedule(kOutEvent, now() + 128ull, release_output);
++        cut_slice(128);
++    }
++
++    pump();
++
++    static const char *trace = std::getenv("PS2_TRACE_IPU");
++    static u64 traced = 0, from = trace ? std::strtoull(trace, nullptr, 10) : 0;
++    if (trace && ++traced >= from && traced < from + 200000) {
++        const u64 next = peek_trace64();
++        std::fprintf(stderr, "[ipu] cmd 0x%08X -> result %08X ctrl %08X bit %llu next %08X%08X\n", val, g_regs.cmd_data, g_regs.ctrl,
++                     static_cast<unsigned long long>(g_bitpos), static_cast<unsigned>(next >> 32), static_cast<unsigned>(next));
++    }
++}
++
++struct DctRange {
++    const DCTtab *base;
++    std::size_t count;
++};
++
++const DctRange *dct_ranges() {
++    static const DctRange ranges[] = {
++        {DCT.first, 12}, {DCT.next, 12}, {DCT.tab0, 60}, {DCT.tab0a, 252}, {DCT.tab1, 8}, {DCT.tab1a, 8},
++        {DCT.tab2, 16},  {DCT.tab3, 16},  {DCT.tab4, 16}, {DCT.tab5, 16},   {DCT.tab6, 16},
++    };
++    return ranges;
++}
++
++u64 dcttab_id(const DCTtab *tab) {
++    if (!tab) return 0;
++    const DctRange *ranges = dct_ranges();
++    const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(tab);
++    for (std::size_t i = 0; i < 11; ++i) {
++        const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(ranges[i].base);
++        if (p >= base && p < base + ranges[i].count * sizeof(DCTtab))
++            return (static_cast<u64>(i + 1) << 12) | static_cast<u64>((p - base) / sizeof(DCTtab));
++    }
++    return 0;
++}
++
++const DCTtab *dcttab_from_id(u64 id) {
++    if (!id) return nullptr;
++    const u64 type = id >> 12;
++    const u64 index = id & 0xFFFu;
++    if (type < 1 || type > 11) return nullptr;
++    const DctRange &range = dct_ranges()[type - 1];
++    if (index >= range.count) return nullptr;
++    return range.base + index;
++}
++
++}  // namespace
++
+ void reset() {
+-    g_in.clear();
+-    g_out.clear();
+-    g_bit = g_out_pos = 0;
+-    g_ctrl = g_result = g_command = 0;
+-    g_last = -1;
+-    g_busy = g_decoding = false;
+-    std::memcpy(g_intra_iq, kDefaultIntra, 64);
+-    std::fill(std::begin(g_nonintra_iq), std::end(g_nonintra_iq), 16);
+-    std::memset(g_vqclut, 0, sizeof g_vqclut);
+-    g_th0 = g_th1 = 0;
+-    std::memset(g_dc, 0, sizeof g_dc);
+     cancel_held_output();
++    std::memset(&g_regs, 0, sizeof g_regs);
++    std::memset(&g_bp, 0, sizeof g_bp);
++    std::memset(&g_dec, 0, sizeof g_dec);
++    g_core = CoreStatus{};
++    g_core.FromIPUDrainEnd = now();
++    g_dec.picture_structure = FRAME_PICTURE;
++    fifo_init();
++    cmd_clear();
++
++    for (int i = 0; i < 64; ++i) {
++        g_dec.iq[i] = kDefaultIntra[kZigzag[i]];
++        g_dec.niq[i] = 16;
++    }
++    std::memset(g_vqclut, 0, sizeof g_vqclut);
++    g_thresh[0] = g_thresh[1] = 0;
++    g_cbp = 0;
++    g_tab = nullptr;
++    g_mba_count = 0;
++    g_core.DataRequested = false;
++    g_bitpos = 0;
++    g_dump_pos = 0;
++    g_csc_active = false;
++    g_dump_paused = false;
++    g_dump_pending.clear();
++    g_fifo_len = 0;
++    std::memset(g_fifo_acc, 0, sizeof g_fifo_acc);
++    std::memset(g_commands, 0, sizeof g_commands);
++    g_stalls = 0;
++    g_out_qwords = 0;
++    g_out_held = false;
++    g_feed_pio32 = g_feed_pio32_drop = g_feed_pio128 = g_feed_pio128_drop = g_feed_dma = 0;
+ }
+ 
+ std::uint32_t read32(std::uint32_t a) {
+-    switch (a & 0xFFFFFFFCu) {
+-    case 0x10002000u:
+-        return g_last == kVdec || g_last == kFdec ? g_result : peek_now();
+-    case 0x10002004u:
+-        return g_busy ? 0x80000000u : 0u;
+-    case 0x10002010u: {
+-        const std::uint32_t ifc = g_starved ? 0u : static_cast<std::uint32_t>(std::min<std::size_t>(8, g_in.size() / 16));
+-        const std::uint32_t ofc = static_cast<std::uint32_t>(std::min<std::size_t>(8, (g_out.size() - g_out_pos) / 16));
+-        return (g_ctrl & ~0x800000FFu) | (g_busy ? 0x80000000u : 0u) | ifc | (ofc << 4);
+-    }
+-    case 0x10002020u: {
+-        if (g_starved) return 0;
+-        const std::uint32_t bp = static_cast<std::uint32_t>(g_bit & 127u);
+-        std::uint32_t ifc = static_cast<std::uint32_t>(g_in.size() / 16 - std::min(g_in.size() / 16, g_bit / 128));
+-        std::uint32_t fp = 0;
+-        if (bp && ifc) {
+-            fp = 1;
+-            --ifc;
++    const u32 mem = a & 0xFFu;
++    switch (mem) {
++    case 0x00: {
++        const u32 nibble = g_cmd.current >> 28;
++        if (nibble != 3 && nibble != 4) {
++            u32 v = 0;
++            if (getbits32(v, false)) g_regs.cmd_data = v;
+         }
+-        return (fp << 16) | (std::min<std::uint32_t>(ifc, 8) << 8) | bp;
++        return g_regs.cmd_data;
++    }
++    case 0x10:
++        g_regs.ctrl = (g_regs.ctrl & ~(0xFu | (0x3Fu << 8))) | (g_bp.IFC & 0xFu) | ((static_cast<u32>(g_cbp) & 0x3Fu) << 8);
++        return g_regs.ctrl;
++    case 0x20:
++        g_regs.ipubp = (g_bp.BP & 0x7Fu) | (g_bp.IFC << 8) | (g_bp.FP << 16);
++        return g_regs.ipubp;
++    default: {
++        u32 v = 0;
++        if (mem + 4 <= sizeof(IpuRegs)) std::memcpy(&v, reinterpret_cast<const u8 *>(&g_regs) + mem, 4);
++        return v;
+     }
+-    case 0x10002030u:
+-        return g_busy ? 0u : peek_now();
+-    case 0x10002034u:
+-        return g_busy || available() < 32 ? 0x80000000u : 0u;
+-    default:
+-        return 0;
+     }
+ }
+ 
+-// A 64-bit load of a register pair (the game reads the command result this way, about 6,700 times a frame in God of War II's film):
+-// the two 32-bit reads, which change nothing, in one call
+ std::uint64_t read64(std::uint32_t a) {
+-    const std::uint32_t low = read32(a);
+-    return low | (static_cast<std::uint64_t>(read32(a + 4)) << 32);
++    const u32 mem = a & 0xFFu;
++    if (mem == 0x00) {
++        const u32 nibble = g_cmd.current >> 28;
++        if (nibble != 3 && nibble != 4) {
++            u32 v = 0;
++            if (getbits32(v, false)) g_regs.cmd_data = v;
++        }
++        return static_cast<u64>(g_regs.cmd_data) | (static_cast<u64>(g_regs.cmd_busy) << 32);
++    }
++    u64 v = 0;
++    if (mem < sizeof(IpuRegs)) {
++        const std::size_t n = std::min<std::size_t>(8, sizeof(IpuRegs) - mem);
++        std::memcpy(&v, reinterpret_cast<const u8 *>(&g_regs) + mem, n);
++    }
++    return v;
+ }
+ 
+ void write32(std::uint32_t a, std::uint32_t v) {
+-    switch (a) {
+-    case 0x10002000u: {
+-    }
+-        g_ctrl &= ~(kEcd | kScd);
+-        g_starved = false;
+-        ++g_commands[v >> 28];
+-        g_command = v;
+-        g_last = static_cast<int>(v >> 28);
+-        g_busy = g_decoding = g_interrupt = true;
+-        g_phase = 0;
+-        g_qsc = (v >> 16) & 0x1Fu;
+-        g_first = true;
+-        g_count = v & 0x7FFu;
+-        // On real hardware IDEC takes hundreds of cycles to produce its first macroblock. Holding fromIPU briefly when it is
+-        // already running avoids draining decoded output synchronously inside the IPU_CMD write before the program finishes
+-        // configuring its real fromIPU transfer (e.g. Atelier Iris 2, issue #111).
+-        if (g_last == kIdec && !g_out_held && (dmac::read(kD3Chcr) & 0x100u)) {
+-            g_out_held = true;
+-            schedule(kOutEvent, now() + 128ull, release_output);
+-        }
+-        step();
+-        {
+-            static const char *trace = std::getenv("PS2_TRACE_IPU");
+-            static std::uint64_t traced = 0, from = trace ? std::strtoull(trace, nullptr, 10) : 0;
+-            if (trace && ++traced >= from && traced < from + 200000)
+-                std::fprintf(stderr, "[ipu] cmd 0x%08X -> result %08X ctrl %08X bit %zu next %08X%08X\n", v, g_result, g_ctrl, g_bit,
+-                             bits_at(g_bit, 32), bits_at(g_bit + 32, 32));
+-        }
+-        break;
+-    case 0x10002010u:
+-        if (v & kReset) {
+-            if (trace_hold())
+-                std::fprintf(stderr, "[ipu] reset (IPU_CTRL RST, frame %llu): %zu qwords of output dropped, fromIPU %s with %u qwords left\n",
+-                             static_cast<unsigned long long>(ps2::frames_run()), (g_out.size() - g_out_pos) / 16,
+-                             (dmac::read(kD3Chcr) & 0x100u) ? "running" : "stopped", dmac::read(kD3Qwc));
+-            g_starved = false;
+-            g_in.clear();
+-            g_out.clear();
+-            g_bit = g_out_pos = 0;
+-            g_busy = g_decoding = false;
+-            g_th0 = g_th1 = 0;
+-            cancel_held_output();
++    if (a >= 0x10007010u && a < 0x10007020u) {
++        const u8 *bytes = reinterpret_cast<const u8 *>(&v);
++        dump_input(bytes, 4);
++        dump_feed_src(0, bytes, 4);
++        g_feed_pio32 += 4;
++        std::memcpy(g_fifo_acc + g_fifo_len, bytes, 4);
++        g_fifo_len += 4;
++        if (g_fifo_len == 16) {
++            if (fifo_in_write(g_fifo_acc, 1) > 0) {
++                if (g_regs.ctrl & kCtrlBusy) {
++                    g_core.WaitingOnIPUFrom = false;
++                    g_core.WaitingOnIPUTo = false;
++                }
++            } else {
++                g_feed_pio32_drop += 16;
++            }
++            g_fifo_len = 0;
+         }
+-        g_ctrl = (g_ctrl & ~0x3FFF0000u) | (v & 0x3FFF0000u);
+-        break;
++        pump();
++        return;
++    }
++    const u32 off = a & 0xFFu;
++    switch (off) {
++    case 0x00:
++        ipucmd_write(v);
++        return;
++    case 0x04:
++        // High half of a 64-bit store to IPU_CMD (ipu_store64 splits it in two 32-bit writes): no register of its own.
++        return;
++    case 0x10:
++        g_regs.ctrl = (v & 0x47F30000u) | (g_regs.ctrl & 0x8000FFFFu);
++        if (((g_regs.ctrl >> 16) & 3u) == 3u) g_regs.ctrl = (g_regs.ctrl & ~0x30000u) | 0x10000u;
++        if (g_regs.ctrl & 0x40000000u) ipu_soft_reset();
++        return;
+     default:
+-        if (a >= 0x10007010u && a < 0x10007020u) {
+-            const std::uint8_t *bytes = reinterpret_cast<const std::uint8_t *>(&v);
+-            dump_input(bytes, 4);
+-            g_in.push(bytes, 4);
+-            step();
+-        }
+-        break;
++        if (off + 4 <= sizeof(IpuRegs)) std::memcpy(reinterpret_cast<u8 *>(&g_regs) + off, &v, 4);
++        return;
+     }
+ }
+ 
+ void write_fifo(const std::uint8_t *qword) {
+     dump_input(qword, 16);
+-    g_in.push(qword, 16);
+-    step();
++    dump_feed_src(1, qword, 16);
++    g_feed_pio128 += 16;
++    if (fifo_in_write(qword, 1) > 0) {
++        if (g_regs.ctrl & kCtrlBusy) {
++            g_core.WaitingOnIPUFrom = false;
++            g_core.WaitingOnIPUTo = false;
++        }
++    } else {
++        g_feed_pio128_drop += 16;
++    }
++    pump();
+ }
+ 
+ void read_fifo(std::uint8_t *qword) {
+-    if (g_out_pos + 16 <= g_out.size()) {
+-        std::memcpy(qword, g_out.data() + g_out_pos, 16);
+-        g_out_pos += 16;
+-    } else {
++    if (ctrl_ofc() > 0)
++        fifo_out_read(qword, 1);
++    else
+         std::memset(qword, 0, 16);
+-    }
+-    step();
++    if ((g_regs.ctrl & kCtrlBusy) && g_core.WaitingOnIPUFrom) g_core.WaitingOnIPUFrom = false;
++    pump();
+ }
+ 
+ void dma_started(int channel) {
+-    // PS2_IPU_OUT_AT_ONCE=1: the old way, such a transfer ends inside its start (to compare, or if a film plays worse with the hold)
++    if (channel == 4) {
++        pump();
++        return;
++    }
++    if (channel != 3) return;
+     static const bool at_once = os::env("PS2_IPU_OUT_AT_ONCE") == "1";
+-    if (channel == 3 && !g_out_held && !at_once) hold_output_end();
+-    step();
++    if (!g_out_held && !at_once) {
++        const u32 qwc = dmac::read(kD3Qwc);
++        if (qwc > 0) pump(qwc - 1);
++        if ((dmac::read(kD3Chcr) & 0x100u) && dmac::read(kD3Qwc) == 1 && output_pending()) {
++            g_out_held = true;
++            const u64 cycles = 2ull * qwc;
++            schedule(kOutEvent, now() + cycles, release_output);
++            cut_slice(static_cast<s64>(cycles));
++            return;
++        }
++    }
++    pump();
+ }
+ 
+ std::uint64_t decode_commands() {
+-    return g_commands[kIdec] + g_commands[kBdec] + g_commands[kVdec] + g_commands[kFdec] + g_commands[kCsc];
++    return g_commands[1] + g_commands[2] + g_commands[3] + g_commands[4] + g_commands[7];
+ }
+ 
+ void stats() {
+@@ -1077,60 +2445,135 @@ void stats() {
+     for (int i = 0; i < 16; ++i)
+         if (g_commands[i]) std::fprintf(stderr, " %X:%llu", i, static_cast<unsigned long long>(g_commands[i]));
+     std::fprintf(stderr, " stalls %llu out %llu qwords, busy %d decoding %d cmd 0x%08X in %zu bytes bit %zu out %zu\n",
+-                 static_cast<unsigned long long>(g_stalls), static_cast<unsigned long long>(g_out_qwords), g_busy, g_decoding, g_command,
+-                 g_in.size(), g_bit, g_out.size() - g_out_pos);
++                 static_cast<unsigned long long>(g_stalls), static_cast<unsigned long long>(g_out_qwords),
++                 (g_regs.ctrl & kCtrlBusy) != 0, (g_regs.cmd_busy != 0 || g_core.Draining), g_cmd.current,
++                 static_cast<std::size_t>(g_bp.IFC) * 16, static_cast<std::size_t>(g_bitpos), static_cast<std::size_t>(ctrl_ofc()) * 16);
++    std::fprintf(stderr, "[ipu] feed: pio32 %llu (dropped %llu) pio128 %llu (dropped %llu) dma %llu\n",
++                 static_cast<unsigned long long>(g_feed_pio32), static_cast<unsigned long long>(g_feed_pio32_drop),
++                 static_cast<unsigned long long>(g_feed_pio128), static_cast<unsigned long long>(g_feed_pio128_drop),
++                 static_cast<unsigned long long>(g_feed_dma));
+ }
+ 
+-}
+-
+-namespace ps2::ipu {
+-
+ void state(ps2::state::Stream &s) {
+     s.tag("ipu");
+-    std::vector<std::uint8_t> in(g_in.data(), g_in.data() + g_in.size());
+-    s.vec(in);
+-    if (s.loading()) {
+-        g_in.clear();
+-        g_in.push(in.data(), in.size());
++    if (s.version() < 15) {
++        // Version 14 layout: buffers, bit position and a flat record of the old decoder's fields.
++        std::vector<u8> old_in, old_out;
++        std::size_t old_bit = 0, old_out_pos = 0;
++        u32 old_ctrl = 0, old_result = 0, old_command = 0;
++        int old_last = -1;
++        bool old_busy = false, old_decoding = false, old_interrupt = false, old_starved = false;
++        int old_phase = 0;
++        u32 old_qsc = 0, old_count = 0;
++        bool old_first = false;
++        u8 old_intra_iq[64] = {}, old_nonintra_iq[64] = {};
++        u16 old_vqclut[16] = {}, old_th0 = 0, old_th1 = 0;
++        s16 old_dc[3] = {};
++        bool old_out_held = false;
++        u64 old_commands[16] = {};
++        u64 old_stalls = 0, old_out_qwords = 0;
++
++        s.vec(old_in);
++        s.size(old_bit);
++        s.vec(old_out);
++        s.size(old_out_pos);
++        s.pod(old_ctrl);
++        s.pod(old_result);
++        s.pod(old_command);
++        s.pod(old_last);
++        s.pod(old_busy);
++        s.pod(old_decoding);
++        s.pod(old_interrupt);
++        s.pod(old_starved);
++        s.pod(old_phase);
++        s.pod(old_qsc);
++        s.pod(old_count);
++        s.pod(old_first);
++        s.pod(old_intra_iq);
++        s.pod(old_nonintra_iq);
++        s.pod(old_vqclut);
++        s.pod(old_th0);
++        s.pod(old_th1);
++        s.pod(old_dc);
++        if (s.transient()) {
++            s.pod(old_out_held);
++            s.pod(old_commands);
++            s.pod(old_stalls);
++            s.pod(old_out_qwords);
++        }
++        if (s.loading()) {
++            const u64 at = scheduled_at(kOutEvent);
++            reset();
++            g_regs.ctrl = old_ctrl;
++            g_regs.cmd_data = old_result;
++            g_cmd.current = old_last >= 0 ? old_command : 0xFFFFFFFFu;
++            for (int i = 0; i < 64; ++i) {
++                g_dec.iq[i] = old_intra_iq[kZigzag[i]];
++                g_dec.niq[i] = old_nonintra_iq[kZigzag[i]];
++            }
++            for (int i = 0; i < 16; ++i) g_vqclut[i] = static_cast<u16>((old_vqclut[i] >> 8) | (old_vqclut[i] << 8));
++            g_thresh[0] = old_th0;
++            g_thresh[1] = old_th1;
++            std::memcpy(g_dec.dc_dct_pred, old_dc, sizeof old_dc);
++            if (s.transient()) {
++                g_out_held = old_out_held;
++                std::memcpy(g_commands, old_commands, sizeof old_commands);
++                g_stalls = old_stalls;
++                g_out_qwords = old_out_qwords;
++            } else {
++                g_out_held = at != UINT64_MAX;
++                if (g_out_held) schedule(kOutEvent, at, release_output);
++            }
++            (void)old_in;
++            (void)old_bit;
++            (void)old_out;
++            (void)old_out_pos;
++            (void)old_busy;
++            (void)old_decoding;
++            (void)old_interrupt;
++            (void)old_starved;
++            (void)old_phase;
++            (void)old_qsc;
++            (void)old_count;
++            (void)old_first;
++        }
++        return;
+     }
+-    s.size(g_bit);
+-    std::vector<std::uint8_t> out(g_out.data(), g_out.data() + g_out.size());
+-    s.vec(out);
+-    if (s.loading()) {
+-        g_out.clear();
+-        if (!out.empty()) std::memcpy(g_out.add(out.size()), out.data(), out.size());
+-    }
+-    s.size(g_out_pos);
+-    s.pod(g_ctrl);
+-    s.pod(g_result);
+-    s.pod(g_command);
+-    s.pod(g_last);
+-    s.pod(g_busy);
+-    s.pod(g_decoding);
+-    s.pod(g_interrupt);
+-    s.pod(g_starved);
+-    s.pod(g_phase);
+-    s.pod(g_qsc);
+-    s.pod(g_count);
+-    s.pod(g_first);
+-    s.pod(g_intra_iq);
+-    s.pod(g_nonintra_iq);
++
++    s.pod(g_fifo);
++    s.pod(g_bp);
++    s.pod(g_dec);
++    s.pod(g_cmd);
++    s.pod(g_regs);
++    s.pod(g_core);
+     s.pod(g_vqclut);
+-    s.pod(g_th0);
+-    s.pod(g_th1);
+-    s.pod(g_dc);
++    s.pod(g_thresh);
++    s.pod(g_ipu_indx4);
++    s.pod(g_cbp);
++    s.pod(g_mba_count);
++    u64 tab_id = 0;
++    if (s.saving()) tab_id = dcttab_id(g_tab);
++    s.pod(tab_id);
++    if (s.loading()) g_tab = dcttab_from_id(tab_id);
++    s.pod(g_bitpos);
++    s.pod(g_dump_pos);
++    s.pod(g_fifo_acc);
++    s.pod(g_fifo_len);
++    s.pod(g_csc_active);
+     if (s.transient()) {
+         s.pod(g_out_held);
+         s.pod(g_commands);
+         s.pod(g_stalls);
+         s.pod(g_out_qwords);
+     } else if (s.loading()) {
+-        // The machine's events are loaded before this, without the action of the one for a held fromIPU end (hold_output_end): it is
+-        // pending exactly while an end is held, so it gives the flag back and gets its action.
+-        const std::uint64_t at = scheduled_at(kOutEvent);
++        const u64 at = scheduled_at(kOutEvent);
+         g_out_held = at != UINT64_MAX;
+         if (g_out_held) schedule(kOutEvent, at, release_output);
+     }
++    if (s.loading()) {
++        g_dump_paused = false;
++        g_dump_pending.clear();
++    }
+ }
+ 
+-}
++}  // namespace ps2::ipu
+diff --git a/runtime/src/ipu/tables.hpp b/runtime/src/ipu/tables.hpp
+index df8593c..a56e4c2 100644
+--- a/runtime/src/ipu/tables.hpp
++++ b/runtime/src/ipu/tables.hpp
+@@ -2,7 +2,7 @@
+ 
+ #include <cstdint>
+ 
+-// adapted from Play! (BSD-2-Clause), see NOTICE in this directory
++// Play! tables (BSD-2-Clause) followed by PCSX2/libmpeg2 MPEG-2 tables (GPL-2.0+); see NOTICE in this directory
+ namespace ps2::ipu::tables {
+ 
+ struct Vlc {
+@@ -46,6 +46,13 @@ constexpr Vlc kMbTypeB[] = {
+ };
+ 
+ constexpr Vlc kMotionCode[] = {
++    // 10-bit MV_10 codes 0000000000..0000001011 (all {delta 0, len 10} in PCSX2), with the sign bit
++    {0x000, 11, 0xB0001}, {0x001, 11, 0xBFFFF}, {0x002, 11, 0xB0001}, {0x003, 11, 0xBFFFF},
++    {0x004, 11, 0xB0001}, {0x005, 11, 0xBFFFF}, {0x006, 11, 0xB0001}, {0x007, 11, 0xBFFFF},
++    {0x008, 11, 0xB0001}, {0x009, 11, 0xBFFFF}, {0x00A, 11, 0xB0001}, {0x00B, 11, 0xBFFFF},
++    {0x00C, 11, 0xB0001}, {0x00D, 11, 0xBFFFF}, {0x00E, 11, 0xB0001}, {0x00F, 11, 0xBFFFF},
++    {0x010, 11, 0xB0001}, {0x011, 11, 0xBFFFF}, {0x012, 11, 0xB0001}, {0x013, 11, 0xBFFFF},
++    {0x014, 11, 0xB0001}, {0x015, 11, 0xBFFFF}, {0x016, 11, 0xB0001}, {0x017, 11, 0xBFFFF},
+     {0x1, 1, 0x10000}, {0x2, 3, 0x30001}, {0x3, 3, 0x3FFFF}, {0x2, 4, 0x40002}, {0x3, 4, 0x4FFFE},
+     {0x2, 5, 0x50003}, {0x3, 5, 0x5FFFD}, {0x6, 7, 0x70004}, {0x7, 7, 0x7FFFC}, {0xA, 8, 0x80005},
+     {0xB, 8, 0x8FFFB}, {0x8, 8, 0x80006}, {0x9, 8, 0x8FFFA}, {0x6, 8, 0x80007}, {0x7, 8, 0x8FFF9},
+@@ -112,9 +119,12 @@ constexpr Dct kDctTable1[] = {
+     {0x6, 7, 6, 1}, {0x4, 7, 7, 1}, {0x7B, 7, 0, 8}, {0x7C, 7, 0, 9}, {0x26, 8, 3, 2}, {0x21, 8, 11, 1},
+     {0x25, 8, 12, 1}, {0x24, 8, 13, 1}, {0x27, 8, 1, 4}, {0xFC, 8, 2, 3}, {0xFD, 8, 4, 2}, {0xFA, 8, 0, 12},
+     {0xFB, 8, 0, 13}, {0xFE, 8, 0, 14}, {0xFF, 8, 0, 15}, {0x23, 8, 0, 10}, {0x22, 8, 0, 11}, {0x20, 8, 1, 5},
+-    {0x4, 9, 5, 2}, {0x5, 9, 14, 1}, {0x7, 9, 15, 1}, {0xD, 10, 16, 1}, {0xC, 10, 2, 4}, {0x1C, 12, 3, 3},
+-    {0x12, 12, 4, 3}, {0x1E, 12, 6, 2}, {0x15, 12, 7, 2}, {0x11, 12, 8, 2}, {0x1F, 12, 17, 1}, {0x1A, 12, 18, 1},
+-    {0x19, 12, 19, 1}, {0x17, 12, 20, 1}, {0x16, 12, 21, 1}, {0x16, 13, 1, 6}, {0x15, 13, 1, 7}, {0x14, 13, 2, 5},
++    {0x4, 9, 5, 2}, {0x5, 9, 14, 1}, {0x7, 9, 15, 1}, {0xD, 10, 16, 1}, {0xC, 10, 2, 4},
++    {0x10, 12, 0, 11}, {0x13, 12, 0, 10}, {0x14, 12, 2, 4}, {0x18, 12, 0, 9}, {0x1B, 12, 1, 5}, {0x1D, 12, 0, 8},
++    {0x1C, 12, 3, 3}, {0x12, 12, 4, 3}, {0x1E, 12, 6, 2}, {0x15, 12, 7, 2}, {0x11, 12, 8, 2}, {0x1F, 12, 17, 1},
++    {0x1A, 12, 18, 1}, {0x19, 12, 19, 1}, {0x17, 12, 20, 1}, {0x16, 12, 21, 1},
++    {0x17, 13, 0, 15}, {0x18, 13, 0, 14}, {0x19, 13, 0, 13}, {0x1A, 13, 0, 12},
++    {0x16, 13, 1, 6}, {0x15, 13, 1, 7}, {0x14, 13, 2, 5},
+     {0x13, 13, 3, 4}, {0x12, 13, 5, 3}, {0x11, 13, 9, 2}, {0x10, 13, 10, 2}, {0x1F, 13, 22, 1}, {0x1E, 13, 23, 1},
+     {0x1D, 13, 24, 1}, {0x1C, 13, 25, 1}, {0x1B, 13, 26, 1}, {0x1F, 14, 0, 16}, {0x1E, 14, 0, 17},
+     {0x1D, 14, 0, 18}, {0x1C, 14, 0, 19}, {0x1B, 14, 0, 20}, {0x1A, 14, 0, 21}, {0x19, 14, 0, 22},
+@@ -142,4 +152,454 @@ constexpr std::uint8_t kAlternate[64] = {
+     53, 61, 22, 30, 7, 15, 23, 31, 38, 46, 54, 62, 39, 47, 55, 63,
+ };
+ 
+-}
++
++// MPEG-2 VLC tables and constants below are from PCSX2 (mpeg2_vlc.h), which took them from libmpeg2 and heavily rewrote them:
++// SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
++// SPDX-License-Identifier: GPL-2.0+
++// Original copyright: Copyright (C) 2000-2002 Michel Lespinasse <walken@zoy.org>;
++//                     Copyright (C) 1999-2000 Aaron Holtzman <aholtzma@ess.engr.uvic.ca>
++enum macroblock_modes
++{
++	MACROBLOCK_INTRA = 1,
++	MACROBLOCK_PATTERN = 2,
++	MACROBLOCK_MOTION_BACKWARD = 4,
++	MACROBLOCK_MOTION_FORWARD = 8,
++	MACROBLOCK_QUANT = 16,
++	DCT_TYPE_INTERLACED = 32
++};
++
++enum motion_type
++{
++	MOTION_TYPE_SHIFT = 6,
++	MOTION_TYPE_MASK = (3 * 64),
++	MOTION_TYPE_BASE = 64,
++	MC_FIELD = (1 * 64),
++	MC_FRAME = (2 * 64),
++	MC_16X8 = (2 * 64),
++	MC_DMV = (3 * 64)
++};
++
++/* picture structure */
++enum picture_structure
++{
++	TOP_FIELD = 1,
++	BOTTOM_FIELD = 2,
++	FRAME_PICTURE = 3
++};
++
++/* picture coding type */
++enum picture_coding_type
++{
++	I_TYPE = 1,
++	P_TYPE = 2,
++	B_TYPE = 3,
++	D_TYPE = 4
++};
++
++struct MBtab
++{
++	std::uint8_t modes;
++	std::uint8_t len;
++};
++
++struct MVtab
++{
++	std::uint8_t delta;
++	std::uint8_t len;
++};
++
++struct DMVtab
++{
++	std::int8_t dmv;
++	std::uint8_t len;
++};
++
++struct CBPtab
++{
++	std::uint8_t cbp;
++	std::uint8_t len;
++};
++
++struct DCtab
++{
++	std::uint8_t size;
++	std::uint8_t len;
++};
++
++struct DCTtab
++{
++	std::uint8_t run;
++	std::uint8_t level;
++	std::uint8_t len;
++};
++
++struct MBAtab
++{
++	std::uint8_t mba;
++	std::uint8_t len;
++};
++
++
++#define INTRA MACROBLOCK_INTRA
++#define QUANT MACROBLOCK_QUANT
++
++inline constexpr MBtab MB_I[] = {
++	{INTRA | QUANT, 2}, {INTRA, 1}};
++
++#define MC MACROBLOCK_MOTION_FORWARD
++#define CODED MACROBLOCK_PATTERN
++
++inline constexpr MBtab MB_P[] = {
++	{INTRA | QUANT, 6}, {CODED | QUANT, 5}, {MC | CODED | QUANT, 5}, {INTRA, 5},
++	{MC, 3}, {MC, 3}, {MC, 3}, {MC, 3},
++	{CODED, 2}, {CODED, 2}, {CODED, 2}, {CODED, 2},
++	{CODED, 2}, {CODED, 2}, {CODED, 2}, {CODED, 2},
++	{MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1},
++	{MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1},
++	{MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1},
++	{MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1}, {MC | CODED, 1}};
++
++#define FWD MACROBLOCK_MOTION_FORWARD
++#define BWD MACROBLOCK_MOTION_BACKWARD
++#define INTER MACROBLOCK_MOTION_FORWARD | MACROBLOCK_MOTION_BACKWARD
++
++inline constexpr MBtab MB_B[] = {
++	{0, 0}, {INTRA | QUANT, 6},
++	{BWD | CODED | QUANT, 6}, {FWD | CODED | QUANT, 6},
++	{INTER | CODED | QUANT, 5}, {INTER | CODED | QUANT, 5},
++	{INTRA, 5}, {INTRA, 5},
++	{FWD, 4}, {FWD, 4}, {FWD, 4}, {FWD, 4},
++	{FWD | CODED, 4}, {FWD | CODED, 4}, {FWD | CODED, 4}, {FWD | CODED, 4},
++	{BWD, 3}, {BWD, 3}, {BWD, 3}, {BWD, 3},
++	{BWD, 3}, {BWD, 3}, {BWD, 3}, {BWD, 3},
++	{BWD | CODED, 3}, {BWD | CODED, 3}, {BWD | CODED, 3}, {BWD | CODED, 3},
++	{BWD | CODED, 3}, {BWD | CODED, 3}, {BWD | CODED, 3}, {BWD | CODED, 3},
++	{INTER, 2}, {INTER, 2}, {INTER, 2}, {INTER, 2},
++	{INTER, 2}, {INTER, 2}, {INTER, 2}, {INTER, 2},
++	{INTER, 2}, {INTER, 2}, {INTER, 2}, {INTER, 2},
++	{INTER, 2}, {INTER, 2}, {INTER, 2}, {INTER, 2},
++	{INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2},
++	{INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2},
++	{INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2},
++	{INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2}, {INTER | CODED, 2}};
++#undef INTRA
++#undef QUANT
++#undef MC
++#undef CODED
++#undef FWD
++#undef BWD
++#undef INTER
++
++
++
++inline constexpr MVtab MV_4[] = {
++	{3, 6}, {2, 4}, {1, 3}, {1, 3}, {0, 2}, {0, 2}, {0, 2}, {0, 2}};
++
++inline constexpr MVtab MV_10[] = {
++	{0, 10}, {0, 10}, {0, 10}, {0, 10}, {0, 10}, {0, 10}, {0, 10}, {0, 10},
++	{0, 10}, {0, 10}, {0, 10}, {0, 10}, {15, 10}, {14, 10}, {13, 10}, {12, 10},
++	{11, 10}, {10, 10}, {9, 9}, {9, 9}, {8, 9}, {8, 9}, {7, 9}, {7, 9},
++	{6, 7}, {6, 7}, {6, 7}, {6, 7}, {6, 7}, {6, 7}, {6, 7}, {6, 7},
++	{5, 7}, {5, 7}, {5, 7}, {5, 7}, {5, 7}, {5, 7}, {5, 7}, {5, 7},
++	{4, 7}, {4, 7}, {4, 7}, {4, 7}, {4, 7}, {4, 7}, {4, 7}, {4, 7}};
++
++
++inline constexpr DMVtab DMV_2[] = {
++	{0, 1}, {0, 1}, {1, 2}, {static_cast<std::int8_t>(-1), 2}};
++
++
++inline constexpr CBPtab CBP_7[] = {
++	{0x22, 7}, {0x12, 7}, {0x0a, 7}, {0x06, 7},
++	{0x21, 7}, {0x11, 7}, {0x09, 7}, {0x05, 7},
++	{0x3f, 6}, {0x3f, 6}, {0x03, 6}, {0x03, 6},
++	{0x24, 6}, {0x24, 6}, {0x18, 6}, {0x18, 6},
++	{0x3e, 5}, {0x3e, 5}, {0x3e, 5}, {0x3e, 5},
++	{0x02, 5}, {0x02, 5}, {0x02, 5}, {0x02, 5},
++	{0x3d, 5}, {0x3d, 5}, {0x3d, 5}, {0x3d, 5},
++	{0x01, 5}, {0x01, 5}, {0x01, 5}, {0x01, 5},
++	{0x38, 5}, {0x38, 5}, {0x38, 5}, {0x38, 5},
++	{0x34, 5}, {0x34, 5}, {0x34, 5}, {0x34, 5},
++	{0x2c, 5}, {0x2c, 5}, {0x2c, 5}, {0x2c, 5},
++	{0x1c, 5}, {0x1c, 5}, {0x1c, 5}, {0x1c, 5},
++	{0x28, 5}, {0x28, 5}, {0x28, 5}, {0x28, 5},
++	{0x14, 5}, {0x14, 5}, {0x14, 5}, {0x14, 5},
++	{0x30, 5}, {0x30, 5}, {0x30, 5}, {0x30, 5},
++	{0x0c, 5}, {0x0c, 5}, {0x0c, 5}, {0x0c, 5},
++	{0x20, 4}, {0x20, 4}, {0x20, 4}, {0x20, 4},
++	{0x20, 4}, {0x20, 4}, {0x20, 4}, {0x20, 4},
++	{0x10, 4}, {0x10, 4}, {0x10, 4}, {0x10, 4},
++	{0x10, 4}, {0x10, 4}, {0x10, 4}, {0x10, 4},
++	{0x08, 4}, {0x08, 4}, {0x08, 4}, {0x08, 4},
++	{0x08, 4}, {0x08, 4}, {0x08, 4}, {0x08, 4},
++	{0x04, 4}, {0x04, 4}, {0x04, 4}, {0x04, 4},
++	{0x04, 4}, {0x04, 4}, {0x04, 4}, {0x04, 4},
++	{0x3c, 3}, {0x3c, 3}, {0x3c, 3}, {0x3c, 3},
++	{0x3c, 3}, {0x3c, 3}, {0x3c, 3}, {0x3c, 3},
++	{0x3c, 3}, {0x3c, 3}, {0x3c, 3}, {0x3c, 3},
++	{0x3c, 3}, {0x3c, 3}, {0x3c, 3}, {0x3c, 3}};
++
++inline constexpr CBPtab CBP_9[] = {
++	{0, 0}, {0x00, 9}, {0x27, 9}, {0x1b, 9},
++	{0x3b, 9}, {0x37, 9}, {0x2f, 9}, {0x1f, 9},
++	{0x3a, 8}, {0x3a, 8}, {0x36, 8}, {0x36, 8},
++	{0x2e, 8}, {0x2e, 8}, {0x1e, 8}, {0x1e, 8},
++	{0x39, 8}, {0x39, 8}, {0x35, 8}, {0x35, 8},
++	{0x2d, 8}, {0x2d, 8}, {0x1d, 8}, {0x1d, 8},
++	{0x26, 8}, {0x26, 8}, {0x1a, 8}, {0x1a, 8},
++	{0x25, 8}, {0x25, 8}, {0x19, 8}, {0x19, 8},
++	{0x2b, 8}, {0x2b, 8}, {0x17, 8}, {0x17, 8},
++	{0x33, 8}, {0x33, 8}, {0x0f, 8}, {0x0f, 8},
++	{0x2a, 8}, {0x2a, 8}, {0x16, 8}, {0x16, 8},
++	{0x32, 8}, {0x32, 8}, {0x0e, 8}, {0x0e, 8},
++	{0x29, 8}, {0x29, 8}, {0x15, 8}, {0x15, 8},
++	{0x31, 8}, {0x31, 8}, {0x0d, 8}, {0x0d, 8},
++	{0x23, 8}, {0x23, 8}, {0x13, 8}, {0x13, 8},
++	{0x0b, 8}, {0x0b, 8}, {0x07, 8}, {0x07, 8}};
++
++struct MBAtabSet
++{
++	MBAtab mba5[30];
++	MBAtab mba11[26 * 4];
++};
++inline constexpr MBAtabSet MBA = {
++	{// mba5
++		{6, 5}, {5, 5}, {4, 4}, {4, 4}, {3, 4}, {3, 4},
++		{2, 3}, {2, 3}, {2, 3}, {2, 3}, {1, 3}, {1, 3}, {1, 3}, {1, 3},
++		{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1},
++		{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}},
++
++	{// mba11
++		{32, 11}, {31, 11}, {30, 11}, {29, 11},
++		{28, 11}, {27, 11}, {26, 11}, {25, 11},
++		{24, 11}, {23, 11}, {22, 11}, {21, 11},
++		{20, 10}, {20, 10}, {19, 10}, {19, 10},
++		{18, 10}, {18, 10}, {17, 10}, {17, 10},
++		{16, 10}, {16, 10}, {15, 10}, {15, 10},
++		{14, 8}, {14, 8}, {14, 8}, {14, 8},
++		{14, 8}, {14, 8}, {14, 8}, {14, 8},
++		{13, 8}, {13, 8}, {13, 8}, {13, 8},
++		{13, 8}, {13, 8}, {13, 8}, {13, 8},
++		{12, 8}, {12, 8}, {12, 8}, {12, 8},
++		{12, 8}, {12, 8}, {12, 8}, {12, 8},
++		{11, 8}, {11, 8}, {11, 8}, {11, 8},
++		{11, 8}, {11, 8}, {11, 8}, {11, 8},
++		{10, 8}, {10, 8}, {10, 8}, {10, 8},
++		{10, 8}, {10, 8}, {10, 8}, {10, 8},
++		{9, 8}, {9, 8}, {9, 8}, {9, 8},
++		{9, 8}, {9, 8}, {9, 8}, {9, 8},
++		{8, 7}, {8, 7}, {8, 7}, {8, 7},
++		{8, 7}, {8, 7}, {8, 7}, {8, 7},
++		{8, 7}, {8, 7}, {8, 7}, {8, 7},
++		{8, 7}, {8, 7}, {8, 7}, {8, 7},
++		{7, 7}, {7, 7}, {7, 7}, {7, 7},
++		{7, 7}, {7, 7}, {7, 7}, {7, 7},
++		{7, 7}, {7, 7}, {7, 7}, {7, 7},
++		{7, 7}, {7, 7}, {7, 7}, {7, 7}}};
++
++struct DCtabSet
++{
++	DCtab lum0[32]; // Table B-12, dct_dc_size_luminance, codes 00xxx ... 11110
++	DCtab lum1[16]; // Table B-12, dct_dc_size_luminance, codes 111110xxx ... 111111111
++	DCtab chrom0[32]; // Table B-13, dct_dc_size_chrominance, codes 00xxx ... 11110
++	DCtab chrom1[32]; // Table B-13, dct_dc_size_chrominance, codes 111110xxxx ... 1111111111
++};
++
++inline constexpr DCtabSet DCtable =
++	{
++		// lum0: Table B-12, dct_dc_size_luminance, codes 00xxx ... 11110 */
++		{{1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2},
++			{2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2},
++			{0, 3}, {0, 3}, {0, 3}, {0, 3}, {3, 3}, {3, 3}, {3, 3}, {3, 3},
++			{4, 3}, {4, 3}, {4, 3}, {4, 3}, {5, 4}, {5, 4}, {6, 5}, {0, 0}},
++
++		/* lum1: Table B-12, dct_dc_size_luminance, codes 111110xxx ... 111111111 */
++		{{7, 6}, {7, 6}, {7, 6}, {7, 6}, {7, 6}, {7, 6}, {7, 6}, {7, 6},
++			{8, 7}, {8, 7}, {8, 7}, {8, 7}, {9, 8}, {9, 8}, {10, 9}, {11, 9}},
++
++		/* chrom0: Table B-13, dct_dc_size_chrominance, codes 00xxx ... 11110 */
++		{{0, 2}, {0, 2}, {0, 2}, {0, 2}, {0, 2}, {0, 2}, {0, 2}, {0, 2},
++			{1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2}, {1, 2},
++			{2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2}, {2, 2},
++			{3, 3}, {3, 3}, {3, 3}, {3, 3}, {4, 4}, {4, 4}, {5, 5}, {0, 0}},
++
++		/* chrom1: Table B-13, dct_dc_size_chrominance, codes 111110xxxx ... 1111111111 */
++		{{6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6},
++			{6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6},
++			{7, 7}, {7, 7}, {7, 7}, {7, 7}, {7, 7}, {7, 7}, {7, 7}, {7, 7},
++			{8, 8}, {8, 8}, {8, 8}, {8, 8}, {9, 9}, {9, 9}, {10, 10}, {11, 10}},
++};
++
++struct DCTtabSet
++{
++	DCTtab first[12];
++	DCTtab next[12];
++
++	DCTtab tab0[60];
++	DCTtab tab0a[252];
++	DCTtab tab1[8];
++	DCTtab tab1a[8];
++
++	DCTtab tab2[16];
++	DCTtab tab3[16];
++	DCTtab tab4[16];
++	DCTtab tab5[16];
++	DCTtab tab6[16];
++};
++
++inline constexpr DCTtabSet DCT =
++	{
++		/* first[12]: Table B-14, DCT coefficients table zero,
++	 * codes 0100 ... 1xxx (used for first (DC) coefficient)
++	 */
++		{{0, 2, 4}, {2, 1, 4}, {1, 1, 3}, {1, 1, 3},
++			{0, 1, 1}, {0, 1, 1}, {0, 1, 1}, {0, 1, 1},
++			{0, 1, 1}, {0, 1, 1}, {0, 1, 1}, {0, 1, 1}},
++
++		/* next[12]: Table B-14, DCT coefficients table zero,
++	 * codes 0100 ... 1xxx (used for all other coefficients)
++	 */
++		{{0, 2, 4}, {2, 1, 4}, {1, 1, 3}, {1, 1, 3},
++			{64, 0, 2}, {64, 0, 2}, {64, 0, 2}, {64, 0, 2}, /* EOB */
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2}},
++
++		/* tab0[60]: Table B-14, DCT coefficients table zero,
++	 * codes 000001xx ... 00111xxx
++	 */
++		{{65, 0, 6}, {65, 0, 6}, {65, 0, 6}, {65, 0, 6}, /* Escape */
++			{2, 2, 7}, {2, 2, 7}, {9, 1, 7}, {9, 1, 7},
++			{0, 4, 7}, {0, 4, 7}, {8, 1, 7}, {8, 1, 7},
++			{7, 1, 6}, {7, 1, 6}, {7, 1, 6}, {7, 1, 6},
++			{6, 1, 6}, {6, 1, 6}, {6, 1, 6}, {6, 1, 6},
++			{1, 2, 6}, {1, 2, 6}, {1, 2, 6}, {1, 2, 6},
++			{5, 1, 6}, {5, 1, 6}, {5, 1, 6}, {5, 1, 6},
++			{13, 1, 8}, {0, 6, 8}, {12, 1, 8}, {11, 1, 8},
++			{3, 2, 8}, {1, 3, 8}, {0, 5, 8}, {10, 1, 8},
++			{0, 3, 5}, {0, 3, 5}, {0, 3, 5}, {0, 3, 5},
++			{0, 3, 5}, {0, 3, 5}, {0, 3, 5}, {0, 3, 5},
++			{4, 1, 5}, {4, 1, 5}, {4, 1, 5}, {4, 1, 5},
++			{4, 1, 5}, {4, 1, 5}, {4, 1, 5}, {4, 1, 5},
++			{3, 1, 5}, {3, 1, 5}, {3, 1, 5}, {3, 1, 5},
++			{3, 1, 5}, {3, 1, 5}, {3, 1, 5}, {3, 1, 5}},
++
++		/* tab0a[252]: Table B-15, DCT coefficients table one,
++	 * codes 000001xx ... 11111111
++	 */
++		{{65, 0, 6}, {65, 0, 6}, {65, 0, 6}, {65, 0, 6}, /* Escape */
++			{7, 1, 7}, {7, 1, 7}, {8, 1, 7}, {8, 1, 7},
++			{6, 1, 7}, {6, 1, 7}, {2, 2, 7}, {2, 2, 7},
++			{0, 7, 6}, {0, 7, 6}, {0, 7, 6}, {0, 7, 6},
++			{0, 6, 6}, {0, 6, 6}, {0, 6, 6}, {0, 6, 6},
++			{4, 1, 6}, {4, 1, 6}, {4, 1, 6}, {4, 1, 6},
++			{5, 1, 6}, {5, 1, 6}, {5, 1, 6}, {5, 1, 6},
++			{1, 5, 8}, {11, 1, 8}, {0, 11, 8}, {0, 10, 8},
++			{13, 1, 8}, {12, 1, 8}, {3, 2, 8}, {1, 4, 8},
++			{2, 1, 5}, {2, 1, 5}, {2, 1, 5}, {2, 1, 5},
++			{2, 1, 5}, {2, 1, 5}, {2, 1, 5}, {2, 1, 5},
++			{1, 2, 5}, {1, 2, 5}, {1, 2, 5}, {1, 2, 5},
++			{1, 2, 5}, {1, 2, 5}, {1, 2, 5}, {1, 2, 5},
++			{3, 1, 5}, {3, 1, 5}, {3, 1, 5}, {3, 1, 5},
++			{3, 1, 5}, {3, 1, 5}, {3, 1, 5}, {3, 1, 5},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{1, 1, 3}, {1, 1, 3}, {1, 1, 3}, {1, 1, 3},
++			{64, 0, 4}, {64, 0, 4}, {64, 0, 4}, {64, 0, 4}, /* EOB */
++			{64, 0, 4}, {64, 0, 4}, {64, 0, 4}, {64, 0, 4},
++			{64, 0, 4}, {64, 0, 4}, {64, 0, 4}, {64, 0, 4},
++			{64, 0, 4}, {64, 0, 4}, {64, 0, 4}, {64, 0, 4},
++			{0, 3, 4}, {0, 3, 4}, {0, 3, 4}, {0, 3, 4},
++			{0, 3, 4}, {0, 3, 4}, {0, 3, 4}, {0, 3, 4},
++			{0, 3, 4}, {0, 3, 4}, {0, 3, 4}, {0, 3, 4},
++			{0, 3, 4}, {0, 3, 4}, {0, 3, 4}, {0, 3, 4},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 2, 3}, {0, 2, 3}, {0, 2, 3}, {0, 2, 3},
++			{0, 4, 5}, {0, 4, 5}, {0, 4, 5}, {0, 4, 5},
++			{0, 4, 5}, {0, 4, 5}, {0, 4, 5}, {0, 4, 5},
++			{0, 5, 5}, {0, 5, 5}, {0, 5, 5}, {0, 5, 5},
++			{0, 5, 5}, {0, 5, 5}, {0, 5, 5}, {0, 5, 5},
++			{9, 1, 7}, {9, 1, 7}, {1, 3, 7}, {1, 3, 7},
++			{10, 1, 7}, {10, 1, 7}, {0, 8, 7}, {0, 8, 7},
++			{0, 9, 7}, {0, 9, 7}, {0, 12, 8}, {0, 13, 8},
++			{2, 3, 8}, {4, 2, 8}, {0, 14, 8}, {0, 15, 8}},
++
++		/* Table B-14, DCT coefficients table zero,
++	 * codes 0000001000 ... 0000001111
++	 */
++		{{16, 1, 10}, {5, 2, 10}, {0, 7, 10}, {2, 3, 10},
++			{1, 4, 10}, {15, 1, 10}, {14, 1, 10}, {4, 2, 10}},
++
++		/* Table B-15, DCT coefficients table one,
++	 * codes 000000100x ... 000000111x
++	 */
++		{{5, 2, 9}, {5, 2, 9}, {14, 1, 9}, {14, 1, 9},
++			{2, 4, 10}, {16, 1, 10}, {15, 1, 9}, {15, 1, 9}},
++
++		/* Table B-14/15, DCT coefficients table zero / one,
++	 * codes 000000010000 ... 000000011111
++	 */
++		{{0, 11, 12}, {8, 2, 12}, {4, 3, 12}, {0, 10, 12},
++			{2, 4, 12}, {7, 2, 12}, {21, 1, 12}, {20, 1, 12},
++			{0, 9, 12}, {19, 1, 12}, {18, 1, 12}, {1, 5, 12},
++			{3, 3, 12}, {0, 8, 12}, {6, 2, 12}, {17, 1, 12}},
++
++		/* Table B-14/15, DCT coefficients table zero / one,
++	 * codes 0000000010000 ... 0000000011111
++	 */
++		{{10, 2, 13}, {9, 2, 13}, {5, 3, 13}, {3, 4, 13},
++			{2, 5, 13}, {1, 7, 13}, {1, 6, 13}, {0, 15, 13},
++			{0, 14, 13}, {0, 13, 13}, {0, 12, 13}, {26, 1, 13},
++			{25, 1, 13}, {24, 1, 13}, {23, 1, 13}, {22, 1, 13}},
++
++		/* Table B-14/15, DCT coefficients table zero / one,
++	 * codes 00000000010000 ... 00000000011111
++	 */
++		{{0, 31, 14}, {0, 30, 14}, {0, 29, 14}, {0, 28, 14},
++			{0, 27, 14}, {0, 26, 14}, {0, 25, 14}, {0, 24, 14},
++			{0, 23, 14}, {0, 22, 14}, {0, 21, 14}, {0, 20, 14},
++			{0, 19, 14}, {0, 18, 14}, {0, 17, 14}, {0, 16, 14}},
++
++		/* Table B-14/15, DCT coefficients table zero / one,
++	 * codes 000000000010000 ... 000000000011111
++	 */
++		{{0, 40, 15}, {0, 39, 15}, {0, 38, 15}, {0, 37, 15},
++			{0, 36, 15}, {0, 35, 15}, {0, 34, 15}, {0, 33, 15},
++			{0, 32, 15}, {1, 14, 15}, {1, 13, 15}, {1, 12, 15},
++			{1, 11, 15}, {1, 10, 15}, {1, 9, 15}, {1, 8, 15}},
++
++		/* Table B-14/15, DCT coefficients table zero / one,
++	 * codes 0000000000010000 ... 0000000000011111
++	 */
++		{{1, 18, 16}, {1, 17, 16}, {1, 16, 16}, {1, 15, 16},
++			{6, 3, 16}, {16, 2, 16}, {15, 2, 16}, {14, 2, 16},
++			{13, 2, 16}, {12, 2, 16}, {11, 2, 16}, {31, 1, 16},
++			{30, 1, 16}, {29, 1, 16}, {28, 1, 16}, {27, 1, 16}}
++
++};
++
++}  // namespace ps2::ipu::tables
+diff --git a/runtime/src/memory.cpp b/runtime/src/memory.cpp
+index 0b8afde..68f9d46 100644
+--- a/runtime/src/memory.cpp
++++ b/runtime/src/memory.cpp
+@@ -623,7 +623,7 @@ inline std::uint32_t ipu_load32(std::uint32_t p) {
+ }
+ inline std::uint64_t ipu_load64(std::uint32_t p) {
+     ++hw::g_slow_seq;
+-    return ipu::read64(p);  // read32(p), read32(p + 4); reading a register changes nothing, so their order does not matter
++    return ipu::read64(p);  // one 64-bit read, like hardware: the CMD read has side effects (it latches cmd_data), so no two 32-bit reads
+ }
+ inline void ipu_store32(std::uint32_t p, std::uint32_t v) {
+     ++hw::g_slow_seq;
+diff --git a/tests/ipu_random.cpp b/tests/ipu_random.cpp
+index 2217158..e9be785 100644
+--- a/tests/ipu_random.cpp
++++ b/tests/ipu_random.cpp
+@@ -1,5 +1,6 @@
+-// The film decoder (IPU) against itself as it was before it was made faster (98cd6407, December 2026): random commands over a made-up film. What the chip answers, puts out,
+-// asks its two DMA channels for and schedules goes into one number for each seed, and the numbers of the old decoder stand below. It covers what few games use: IDEC (whole slices),
++// The film decoder (IPU) against a fixed reference: random commands over a made-up film. What the chip answers, puts out,
++// asks its two DMA channels for and schedules goes into one number for each seed, and the numbers of the reference decoder stand below
++// (taken again after the decoder was replaced by the PCSX2 port, see runtime/src/ipu/NOTICE: timing and some answers changed on purpose). It covers what few games use: IDEC (whole slices),
+ // PACK, both coefficient tables, both scans, MPEG-1, too little input or room, a FIFO written by hand, resets and broken codes.
+ // The film is written here with the decoder's own code tables: slices of intra macroblocks with random coefficients. No game needed.
+ //
+@@ -22,14 +23,14 @@ namespace {
+ struct Seed { std::uint64_t seed, number; };
+ constexpr int kCommands = 20000;
+ constexpr Seed kSeeds[] = {
+-    {1, 0x2892714F366557E0ull},
+-    {2, 0xC866311036508EBBull},
+-    {3, 0x31A52C82040237D5ull},
+-    {4, 0xAFBBCAD63FD15C50ull},
+-    {5, 0x32BB1C694FA1E057ull},
+-    {6, 0x943A376EA0DFCD3Cull},
+-    {7, 0xEBF6B56BE9DD7660ull},
+-    {8, 0x78AE19B0B1496A85ull},
++    {1, 0xDABA652EFC2687D5ull},
++    {2, 0x1D2937C1EDA2B612ull},
++    {3, 0x2E53D699FF4BFA48ull},
++    {4, 0x87A3A926BD26D02Aull},
++    {5, 0x46CE4418DE7AC891ull},
++    {6, 0x229B84719F564950ull},
++    {7, 0xA18450C7B9AF60DAull},
++    {8, 0x3BA15F6141200752ull},
+ };
+ 
+ std::vector<std::uint8_t> g_film;

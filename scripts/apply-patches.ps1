@@ -55,6 +55,76 @@ foreach ($file in $list) {
     }
 }
 
+function Copy-PatchTree {
+    param([string]$Dest)
+    foreach ($rel in $allFiles.Keys) {
+        $src = Join-Path $Backend ($rel -replace '/', '\')
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            $dst = Join-Path $Dest ($rel -replace '/', '\')
+            $dir = Split-Path -Parent $dst
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+        }
+    }
+}
+
+function Invoke-GitApplyInDir {
+    param([string]$WorkDir, [string[]]$ApplyArgs)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        Push-Location -LiteralPath $WorkDir
+        try {
+            & git apply @ApplyArgs *> $null
+            $code = $LASTEXITCODE
+        }
+        finally { Pop-Location }
+    }
+    finally { $ErrorActionPreference = $prev }
+    return $code
+}
+
+# Patches empilhados (um posterior mexe em linhas do arquivo que um anterior alterou) nao passam no
+# reverse-check individual. Para decidir entre "todos aplicados" e "nenhum aplicado ainda", simula a
+# sequencia inteira numa copia temporaria dos arquivos tocados.
+if ($hasConflict) {
+    $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('bullets-patches-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $tmpRoot | Out-Null
+        Copy-PatchTree -Dest $tmpRoot
+        $okReverse = $true
+        for ($i = $list.Count - 1; $i -ge 0; $i--) {
+            if ((Invoke-GitApplyInDir -WorkDir $tmpRoot -ApplyArgs @('--reverse', $list[$i].FullName)) -ne 0) {
+                $okReverse = $false
+                break
+            }
+        }
+        if ($okReverse) {
+            foreach ($file in $list) { $state[$file.FullName] = 'applied' }
+            $hasConflict = $false
+        }
+        else {
+            Remove-Item -LiteralPath $tmpRoot -Recurse -Force
+            New-Item -ItemType Directory -Path $tmpRoot | Out-Null
+            Copy-PatchTree -Dest $tmpRoot
+            $okForward = $true
+            foreach ($file in $list) {
+                if ((Invoke-GitApplyInDir -WorkDir $tmpRoot -ApplyArgs @($file.FullName)) -ne 0) {
+                    $okForward = $false
+                    break
+                }
+            }
+            if ($okForward) {
+                foreach ($file in $list) { $state[$file.FullName] = 'new' }
+                $hasConflict = $false
+            }
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmpRoot) { Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 if ($hasConflict) {
     if ($Check) {
         foreach ($file in $list) {
@@ -70,10 +140,18 @@ if ($hasConflict) {
     $filesSorted = @($allFiles.Keys | Sort-Object)
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & git -C $Backend checkout -- @filesSorted *> $null
-    $code = $LASTEXITCODE
+    foreach ($rel in $filesSorted) {
+        & git -C $Backend cat-file -e ('HEAD:' + $rel) *> $null
+        if ($LASTEXITCODE -eq 0) {
+            & git -C $Backend checkout HEAD -- $rel *> $null
+            if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw "git checkout de $rel falhou" }
+        }
+        else {
+            $full = Join-Path $Backend ($rel -replace '/', '\')
+            if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Force }
+        }
+    }
     $ErrorActionPreference = $prev
-    if ($code -ne 0) { throw 'git checkout dos arquivos dos patches falhou' }
     $applied = 0
     foreach ($file in $list) {
         if ((Invoke-GitQuiet @('-C', $Backend, 'apply', $file.FullName)) -ne 0) {

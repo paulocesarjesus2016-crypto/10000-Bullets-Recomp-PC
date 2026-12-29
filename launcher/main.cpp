@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Texturas pt-BR: 70 próprias (título, opções, controles, save/load, preparo, pausa, resultado)",
-        L"• Diálogos pt-BR (846 falas), save/load, Sim/Não, resultado de fase e habilidades no .pnach",
-        L"• Tutoriais 1–8, hub, seleção de fase, pausa e resultado validados em tela; 8 mods",
-        L"• Launcher 0.6.0 · patches .pnach aplicados no preparo do port",
+        L"• Créditos sem travar: IPU PCSX2 + modelo de ciclos do EE (ENDING2 inteiro, 9.300 imagens)",
+        L"• Ritmo dos filmes corrigido (~525 linhas/imagem; antes ~492) e 5 testes de IPU OK",
+        L"• Tradução pt-BR, 8 mods e correções (TIRO RÁPIDO em replay, ENCHA RÁPIDO em save)",
+        L"• Launcher 0.7.0 · Fase 0 do port nativo; vídeos .PSS em pt-BR ficam para a Fase 1",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

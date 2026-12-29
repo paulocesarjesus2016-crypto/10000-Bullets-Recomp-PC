@@ -1,0 +1,83 @@
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index b153048..e2e322f 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -243,6 +243,7 @@ void apply_presses() {
+ std::mutex g_pad_lock;
+ PadSample g_pad_in[kPads];
+ unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
++std::uint16_t g_pad_latched[kPads];  // last button state handed to the game on each port (includes replay/scripted pads)
+ 
+ void pad_init() {
+     static const bool once = [] {
+@@ -265,6 +266,7 @@ void latch_pads() {
+     quick::pads_hook(pads, apply);
+     for (int p = 0; p < pad_count(); ++p) {
+         if (!(apply & (1u << p))) continue;
++        g_pad_latched[p] = pads[p].buttons;
+         iop::sio2::set_buttons(p, pads[p].buttons);
+         for (int a = 0; a < 4; ++a) iop::sio2::set_axis(p, a, pads[p].axes[a]);
+         iop::sio2::set_pressure(p, 8, pads[p].l2);
+@@ -488,6 +490,8 @@ void apply_game_mods() {
+             if (speed > 0) {
+                 if (last_boosted > 0 && speed == last_boosted) {
+                     want = last_boosted;   // valor já multiplicado por nós
++                } else if (speed == 35 || speed == 150) {
++                    want = speed;          // estado carregado com o mod já aplicado (7*5 ou teto 150)
+                 } else {
+                     long long boosted = static_cast<long long>(speed) * 5;
+                     if (boosted > 150) boosted = 150;
+@@ -497,11 +501,11 @@ void apply_game_mods() {
+             if (want != speed) {
+                 st16(kBarBase + 0x08u, static_cast<std::uint16_t>(want));
+                 store_f32(kBarBase + 0x0Cu, static_cast<float>(want) / 60.0f);
+-            }
+-            if (want > 0 && want != last_boosted && !logged_fast) {
+-                logged_fast = true;
+-                std::fprintf(stderr, "[mod] frame %llu: recarga do gage %d -> %d/s (PS2_FAST_GAGE_FILL)\n",
+-                             static_cast<unsigned long long>(g_frames), speed, want);
++                if (!logged_fast) {
++                    logged_fast = true;
++                    std::fprintf(stderr, "[mod] frame %llu: recarga do gage %d -> %d/s (PS2_FAST_GAGE_FILL)\n",
++                                 static_cast<unsigned long long>(g_frames), speed, want);
++                }
+             }
+             last_boosted = want;
+         }
+@@ -560,14 +564,11 @@ void apply_game_mods() {
+                     }
+                     next_auto = g_frames + 5;
+                 } else if (g_frames >= next_auto && ld32(mgr + 0x56Cu) < ld32(mgr + 0x570u)) {
+-                    std::uint16_t held = 0;
+-                    {
+-                        std::lock_guard<std::mutex> hold(g_pad_lock);
+-                        // +0x110 e a mascara do botao de tiro do jogo (0x8000 = quadrado no pad padrao);
+-                        // o estado do pad vem do runtime, pois +0x110 so fica ativo no frame do toque.
+-                        const std::uint16_t buttons = static_cast<std::uint16_t>(g_pad_in[0].buttons);
+-                        held = static_cast<std::uint16_t>(buttons & (0x8000u | static_cast<std::uint16_t>(ld32(mgr + 0x110u))));
+-                    }
++                    // +0x110 e a mascara do botao de tiro do jogo (0x8000 = quadrado no pad padrao);
++                    // usa o pad ja entregue ao jogo neste quadro (vale tambem para replay/gravacao).
++                    const std::uint16_t buttons = g_pad_latched[0];
++                    const std::uint16_t held = static_cast<std::uint16_t>(
++                        buttons & (0x8000u | static_cast<std::uint16_t>(ld32(mgr + 0x110u))));
+                     if (held != 0) {
+                         st32(mgr + 0x554u, 1u);
+                         st8(mgr + 0x578u, full);
+@@ -1040,7 +1041,7 @@ bool tex_pack_on() { return g_tex_pack_on.load(std::memory_order_relaxed); }
+ namespace {
+ 
+ constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
+-constexpr std::uint32_t kStateVersion = 14;
++constexpr std::uint32_t kStateVersion = 15;
+ 
+ std::function<void()> event_action(int id, std::uint64_t at) {
+     if (id == hw::kEventVblank) return vblank;
+@@ -1120,6 +1121,7 @@ void machine_state(state::Stream &s) {
+     // 12 adds the four host pads and the selected slot of the multitap (sio2.cpp); an older state has two pads and no slot.
+     // 13 adds the HLE RPC calls that wait for their server's IOP thread (sif.cpp, g_hle_waiting); an older state has none.
+     // 14 saves controller pressure values, which rollback restores with the rest of SIO2 state.
++    // 15: novo IPU (FIFOs/modelo PCSX2; estado antigo carrega com decodificador reiniciado).
+     if (version != kStateVersion && !(s.loading() && (version >= 4 && version < kStateVersion))) throw std::runtime_error("state file from another version");
+     s.set_version(version);
+     s.tag("ee");

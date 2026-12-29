@@ -1,0 +1,213 @@
+diff --git a/recomp/codegen.cpp b/recomp/codegen.cpp
+index 648b010..d24b63d 100644
+--- a/recomp/codegen.cpp
++++ b/recomp/codegen.cpp
+@@ -380,7 +380,7 @@ private:
+                     flags_dead_ = false;
+                 }
+                 if (i.op == Syscall || may_interrupt(i) || may_mmio_interrupt(i)) block_start_ = UINT32_MAX;
+-                ++pending_;
++                pending_ += cycle_cost(i);
+                 falls = true;
+             } else if (i.op == Eret) {
+                 flush();
+@@ -1061,7 +1061,8 @@ private:
+ 
+     void control(const Insn &i, const Insn &ds) {
+         const std::uint32_t a = i.pc, ret = a + 8;
+-        const std::uint32_t cost = pending_ + 2;
++        // The branch and its delay slot are paid together here, as in interp.cpp.
++        const std::uint32_t cost = pending_ + cycle_cost(i) + (ds.op == Invalid ? 1u : cycle_cost(ds));
+         line(std::format("c.budget -= {};", cost));
+         // Turns of a delay loop (countdown_register) that end before the budget runs out are done at once: the loop takes
+         // rX down by one and the budget by `cost` every turn and asks preempt() only once the budget is below zero, so
+@@ -1320,7 +1321,7 @@ private:
+             // charges this block's instructions so far; one more, given back here, because it looks for translated code again at the next
+             // branch only when it takes over a block that has begun (interp.hpp, interpret_from).
+             line(std::format("c.pc = {0}; breakpoint(c, {1}); if (c.pc != {0}) [[unlikely]] {{ ++c.budget; [[clang::musttail]] return dispatch(c, {2}u, depth); }}",
+-                             pc(i.pc + 4), pc(i.pc), ((pending_ + 1u) << 2) | 1u));
++                             pc(i.pc + 4), pc(i.pc), ((pending_ + cycle_cost(i)) << 2) | 1u));
+             break;
+         case Sync: case Cache: case Pref: break;
+         case Mfhi: set_d(rd, "c.hi.d[0]"); break;
+@@ -1400,7 +1401,7 @@ private:
+         case Sdl: case Sdr: case Swl: case Swr:
+         case Sb: case Sh: case Sw: case Sd: case Swc1: {
+             const std::string guard = (!in_slot && live_window())
+-                ? intact_guard(i.pc, i.pc + 4, epoch_exit(pc(i.pc + 4), "", pending_ + 1u)) : "";
++                ? intact_guard(i.pc, i.pc + 4, epoch_exit(pc(i.pc + 4), "", pending_ + cycle_cost(i))) : "";
+             if (!guard.empty()) {
+                 line(std::format("if ({}) [[unlikely]] {{ {} }}", store_epoch_expr(i), guard));
+             } else {
+@@ -1535,7 +1536,7 @@ private:
+         case Mtc0:
+             if (rd == 25) flush();
+             if (!in_slot && live_window() && rd == 12) {
+-                const std::string guard = intact_guard(i.pc, i.pc + 4, epoch_exit(pc(i.pc + 4), "", pending_ + 1u));
++                const std::string guard = intact_guard(i.pc, i.pc + 4, epoch_exit(pc(i.pc + 4), "", pending_ + cycle_cost(i)));
+                 if (!guard.empty()) {
+                     line(std::format("{{ const std::uint64_t e = *g_live_soft_epoch; mtc0(c, 12u, {}); "
+                                      "if (*g_live_soft_epoch != e) [[unlikely]] {{ {} }} }}",
+@@ -1549,7 +1550,7 @@ private:
+             break;
+         case Ei:
+             if (!in_slot && live_window()) {
+-                const std::string guard = intact_guard(i.pc, i.pc + 4, epoch_exit(pc(i.pc + 4), "", pending_ + 1u));
++                const std::string guard = intact_guard(i.pc, i.pc + 4, epoch_exit(pc(i.pc + 4), "", pending_ + cycle_cost(i)));
+                 if (!guard.empty()) {
+                     line(std::format("{{ const std::uint64_t e = *g_live_soft_epoch; set_interrupts(c, true); "
+                                      "if (*g_live_soft_epoch != e) [[unlikely]] {{ {} }} }}",
+diff --git a/recomp/r5900.hpp b/recomp/r5900.hpp
+index 80b3c2e..631b024 100644
+--- a/recomp/r5900.hpp
++++ b/recomp/r5900.hpp
+@@ -84,6 +84,61 @@ inline bool always_branch(const Insn &i) {
+            ((i.op == Op::Bgez || i.op == Op::Bgezl || i.op == Op::Blez || i.op == Op::Blezl) && i.rs() == 0);
+ }
+ 
++// Cycles charged for one EE instruction, the same in translated code and in the interpreter: one cycle per plain instruction plus the
++// pipeline cost a one-cycle model leaves out (loads, stores, control transfers, COP1 and the single-precision FPU). The weights are
++// calibrated on the movie player of 10.000 Bullets so the pictures match the console's 525 lines at 29.97 fps (476 lines of wait
++// target and a 49-line tail, interp.cpp and codegen.cpp charging it block by block). The COP1 loads/stores/transfers and the unaligned
++// doubleword pairs appear almost only in the tail work; the picture decode is integer/MMI code with plain word, doubleword and
++// quadword loads and stores.
++inline constexpr std::uint32_t cycle_cost(Op op) {
++    switch (op) {
++    case Op::Lh: case Op::Lhu:
++        return 5;  // halfword load
++    case Op::Ldl: case Op::Ldr:
++        return 6;  // unaligned doubleword pair
++    case Op::Lwc1:
++        return 9;  // COP1 load
++    case Op::Lb: case Op::Lbu: case Op::Lw: case Op::Lwu: case Op::Ld: case Op::Lq:
++    case Op::Lwl: case Op::Lwr: case Op::Lqc2:
++        return 4;  // load latency
++    case Op::Sh:
++        return 3;  // halfword store
++    case Op::Sdl: case Op::Sdr:
++        return 4;  // unaligned doubleword pair
++    case Op::Swc1:
++        return 7;  // COP1 store
++    case Op::Sb: case Op::Sw: case Op::Sd: case Op::Sq: case Op::Swl: case Op::Swr: case Op::Sqc2:
++        return 2;  // store latency
++    case Op::Bc1f: case Op::Bc1t: case Op::Bc1fl: case Op::Bc1tl:
++        return 5;  // COP1 condition branch
++    case Op::Bc0f: case Op::Bc0t: case Op::Bc0fl: case Op::Bc0tl:
++    case Op::Bc2f: case Op::Bc2t: case Op::Bc2fl: case Op::Bc2tl:
++        return 3;
++    case Op::Bltz: case Op::Bgez: case Op::Bltzl: case Op::Bgezl: case Op::Bltzal: case Op::Bgezal:
++    case Op::Bltzall: case Op::Bgezall: case Op::J: case Op::Jal: case Op::Beq: case Op::Bne:
++    case Op::Blez: case Op::Bgtz: case Op::Beql: case Op::Bnel: case Op::Blezl: case Op::Bgtzl:
++    case Op::Jr: case Op::Jalr:
++        return 2;  // branch/jump latency
++    case Op::Mfc1: case Op::Cfc1:
++        return 13;  // COP1 -> GPR transfer / control
++    case Op::Mtc1: case Op::Ctc1:
++        return 12;  // GPR -> COP1 transfer / control
++    case Op::CLt: case Op::CLe:
++        return 11;  // COP1 compare
++    case Op::CvtSW:
++        return 11;
++    case Op::AddS: case Op::SubS: case Op::MulS: case Op::DivS: case Op::SqrtS: case Op::AbsS:
++    case Op::MovS: case Op::NegS: case Op::RsqrtS: case Op::AddaS: case Op::SubaS: case Op::MulaS:
++    case Op::MaddS: case Op::MsubS: case Op::MaddaS: case Op::MsubaS: case Op::CvtWS: case Op::MaxS:
++    case Op::MinS: case Op::CF: case Op::CEq:
++        return 10;  // single-precision FPU
++    default:
++        return 1;
++    }
++}
++
++inline constexpr std::uint32_t cycle_cost(const Insn &i) { return cycle_cost(i.op); }
++
+ enum class Flow { None, Branch, BranchLikely, Jump, Call, JumpRegister, CallRegister, Stop };
+ 
+ inline bool has_direct_target(Flow f) {
+diff --git a/runtime/src/ee_tier1.cpp b/runtime/src/ee_tier1.cpp
+index db6334c..fec154f 100644
+--- a/runtime/src/ee_tier1.cpp
++++ b/runtime/src/ee_tier1.cpp
+@@ -400,6 +400,7 @@ struct BlockCache {
+             }
+             b.words[b.count++] = word;
+             ++b.result.plain;
++            b.result.cycles += recomp::cycle_cost(i);
+         }
+         if (!b.count) {
+             // Remember a slow first word too. Polling a COP0 register in a loop
+@@ -442,8 +443,16 @@ Result run(Cpu &c, Word pc, const Wide *labels, Wide generation) {
+     const Wide value = b->code(c);
+     ++counters.runs;
+     if (value & kSlow) {
+-        counters.instructions += Word(value);
+-        return Result{Word(value), {}, 0, true};
++        const Word n = Word(value);
++        counters.instructions += n;
++        std::uint32_t cycles = 0;
++        for (Word k = 0; k < n; ++k) {
++            const Word at = pc + 4u * k;
++            Word word;
++            std::memcpy(&word, g_ram + at, 4);
++            cycles += recomp::cycle_cost(recomp::decode(word, at));
++        }
++        return Result{n, {}, 0, true, cycles};
+     }
+     counters.instructions += b->count;
+     Result result = b->result;
+diff --git a/runtime/src/ee_tier1.hpp b/runtime/src/ee_tier1.hpp
+index cb52bcd..3d49ccd 100644
+--- a/runtime/src/ee_tier1.hpp
++++ b/runtime/src/ee_tier1.hpp
+@@ -26,6 +26,7 @@ struct Result {
+     recomp::Insn branch{};
+     std::uint32_t value = 0;  // taken, or the pre-slot destination of JR/JALR
+     bool slow = true;         // execute the next instruction in the shared loop
++    std::uint32_t cycles = 0; // cycles of the plain instructions run (recomp::cycle_cost)
+ };
+ Result run(Cpu &c, std::uint32_t pc, const std::uint64_t *labels, std::uint64_t generation);
+ 
+diff --git a/runtime/src/interp.cpp b/runtime/src/interp.cpp
+index 4bf1da5..8fa4385 100644
+--- a/runtime/src/interp.cpp
++++ b/runtime/src/interp.cpp
+@@ -34,6 +34,7 @@
+ // The first port of this was upstream's pull request 33 (commit 686d9aa, "An EE interpreter for code the translation lacks", MIT), which
+ // follows codegen.cpp the same way; this one follows our codegen.cpp (floating point flags, the performance counters, branches in delay
+ // slots, the cycle count).
++
+ namespace ps2 {
+ 
+ bool g_turn_trace = false;
+@@ -813,7 +814,7 @@ void interpret_from(Cpu &c, std::uint32_t start, std::uint32_t depth) {
+             ee::tier1::Result block;
+             if (native && !g_turn_trace && !(forced_any && interp_forced(pc))) {
+                 block = ee::tier1::run(c, pc, labels->bits, labels->generation);
+-                pending += block.plain;
++                pending += block.cycles;
+                 pc += 4 * block.plain;
+                 if (!block.slow && block.branch.op == Invalid) continue;
+             }
+@@ -838,7 +839,7 @@ void interpret_from(Cpu &c, std::uint32_t start, std::uint32_t depth) {
+                     }
+                     if (!simple(c, i)) return;
+                 }
+-                ++pending;
++                pending += recomp::cycle_cost(i);
+                 pc += 4u;
+                 continue;
+             }
+@@ -852,11 +853,11 @@ void interpret_from(Cpu &c, std::uint32_t start, std::uint32_t depth) {
+                 stop(c, pc, recomp::name(i.op));
+                 return;
+             }
+-            // A branch or jump: it and its delay slot cost 2, with the plain instructions before them
+-            charge(c, pending + 2u);
++            // A branch or jump is charged with its delay slot, like the plain instructions before them (codegen.cpp, control)
++            const Insn ds = fetch(pc + 4u);
++            charge(c, pending + recomp::cycle_cost(i) + (ds.op == Invalid ? 1u : recomp::cycle_cost(ds)));
+             pending = 0;
+             from = pc;
+-            const Insn ds = fetch(pc + 4u);
+             if (ds.op != Invalid && (recomp::has_delay_slot(ds.op) || ds.op == Syscall)) {
+                 switch (slot_flow(c, pc, Next{Next::Jump, pc + 4u, 0, 0}, 0, depth, pc)) {
+                 case Go::Continue: check = true; break;
