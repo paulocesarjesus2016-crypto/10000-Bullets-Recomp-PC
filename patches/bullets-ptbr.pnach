@@ -171,3 +171,42 @@ patch=1,EE,0078D0B8,bytes,24 52 41 47 C3 4F 00 FF 26 49 4E 54 41 00 FF 00 30 41 
 
 // Prefixo de nivel hardcoded em 0x31F48C: addiu a0,zero,0x2c ("Lv") -> 0x2e ("Nv").
 patch=1,EE,0031F48C,word,2404002E
+
+// Tabela de scripts do ELF (0x6F492C, 200 registros de 12 bytes: off, cap, len): o loader do jogo
+// copia len bytes de cada script para o bloco de 0x800. Os scripts pt-BR que ficaram maiores que o
+// original precisam do len novo (senao o texto e truncado em jogo).
+patch=1,EE,006F49D0,word,00000370
+patch=1,EE,006F4BA4,word,000001D6
+patch=1,EE,006F4BB0,word,00000112
+patch=1,EE,006F4C4C,word,00000074
+patch=1,EE,006F4C94,word,000000AC
+patch=1,EE,006F4CDC,word,000000F0
+patch=1,EE,006F4D3C,word,0000013A
+patch=1,EE,006F4D48,word,0000015A
+patch=1,EE,006F4D60,word,000000B8
+patch=1,EE,006F4DCC,word,00000062
+patch=1,EE,006F4DD8,word,000000C2
+patch=1,EE,006F4DFC,word,00000104
+patch=1,EE,006F4E08,word,00000064
+patch=1,EE,006F4E5C,word,000000FE
+patch=1,EE,006F4E68,word,000000FE
+patch=1,EE,006F4F1C,word,000000A2
+patch=1,EE,006F4F28,word,0000003C
+patch=1,EE,006F4F34,word,000000A8
+patch=1,EE,006F4F40,word,00000070
+patch=1,EE,006F4F64,word,0000003C
+patch=1,EE,006F4FD0,word,00000400
+patch=1,EE,006F4FDC,word,00000400
+patch=1,EE,006F4FF4,word,00000132
+patch=1,EE,006F5054,word,0000007C
+patch=1,EE,006F5060,word,0000003C
+patch=1,EE,006F506C,word,00000066
+patch=1,EE,006F50A8,word,00000054
+patch=1,EE,006F50B4,word,00000054
+patch=1,EE,006F50D8,word,000000C2
+patch=1,EE,006F512C,word,0000003C
+patch=1,EE,006F5150,word,00000064
+patch=1,EE,006F515C,word,00000096
+patch=1,EE,006F5174,word,00000100
+patch=1,EE,006F51BC,word,00000046
+patch=1,EE,006F5240,word,000002C2

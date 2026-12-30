@@ -1,0 +1,524 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1620aaa..e489a23 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -173,6 +173,7 @@ else()
+         runtime/src/kernel.cpp
+         runtime/src/film.cpp
+         runtime/src/film_subs.cpp
++        runtime/src/ingame.cpp
+         runtime/src/hw.cpp
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
+diff --git a/runtime/include/ps2/ingame.hpp b/runtime/include/ps2/ingame.hpp
+new file mode 100644
+index 0000000..df5e360
+--- /dev/null
++++ b/runtime/include/ps2/ingame.hpp
+@@ -0,0 +1,19 @@
++#pragma once
++
++// Dublagem pt-BR das falas dentro do jogo (dialogos de clube/rua/missao).
++//
++// O runtime le o indice de pack/vozes_ingame/index.txt (PS2_VOICE_INGAME), acha na RAM a
++// maquina de mensagens do jogo (struct {base, end, cur} que aponta para um dos scripts da
++// tabela do SLES_534.81) e toca o WAV da mensagem atual somado na saida do SPU2, cortando
++// quando o cursor passa para a mensagem seguinte ou a VM e invalidada.
++//
++// Chamado por spu2.cpp logo depois de film::audio_mix (mesmo lote de 32 amostras).
++
++#include <cstddef>
++#include <cstdint>
++
++namespace ps2::ingame {
++
++void audio_mix(std::int16_t *out, std::size_t frames);
++
++}  // namespace ps2::ingame
+diff --git a/runtime/src/ingame.cpp b/runtime/src/ingame.cpp
+new file mode 100644
+index 0000000..17e1c70
+--- /dev/null
++++ b/runtime/src/ingame.cpp
+@@ -0,0 +1,461 @@
++// Dublagem pt-BR das falas dentro do jogo. Ver runtime/include/ps2/ingame.hpp.
++
++#include "ps2/ingame.hpp"
++
++#include "ps2/film.hpp"
++#include "ps2/memory.hpp"
++#include "ps2/os.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <list>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace ps2::ingame {
++namespace {
++
++constexpr std::uint32_t kMaxScript = 0x1400;   // maior script PT (~0x720 B) com folga
++constexpr std::uint32_t kScanEvery = 750;      // lotes de 32 amostras (0,5 s)
++
++inline std::uint16_t rd16(const std::uint8_t *p) {
++    return static_cast<std::uint16_t>(p[0] | (static_cast<std::uint16_t>(p[1]) << 8));
++}
++inline std::uint32_t rd32(const std::uint8_t *p) {
++    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
++           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
++}
++inline std::uint16_t ram16(std::uint32_t a) {
++    return a + 2 <= kRamSize ? rd16(g_ram + a) : 0;
++}
++inline std::uint32_t ram32(std::uint32_t a) {
++    return a + 4 <= kRamSize ? rd32(g_ram + a) : 0;
++}
++
++std::uint32_t fnv1a(const std::uint8_t *p, std::size_t n) {
++    std::uint32_t h = 0x811C9DC5u;
++    for (std::size_t i = 0; i < n; ++i) {
++        h ^= p[i];
++        h *= 0x01000193u;
++    }
++    return h;
++}
++
++struct Msg {
++    std::uint32_t ini = 0, fim = 0;
++    int id = 0, arg = 0;
++    std::string wav;
++};
++
++struct Region {
++    int slot = 0;
++    std::uint32_t span = 0, pt_len = 0, hash = 0;
++    std::vector<Msg> msgs;
++};
++
++struct State {
++    bool loaded = false, ok = false;
++    std::string dir;
++    std::vector<Region> regions;
++    std::unordered_map<std::uint32_t, std::vector<int>> by_span;
++    std::size_t n_msgs = 0;
++
++    // candidatos (endereco da struct {base,end,cur} na RAM) e cache do mapeamento base/end -> regiao
++    std::vector<std::uint32_t> cands;
++    std::unordered_map<std::uint32_t, std::uint32_t> cand_base, cand_end;
++    std::unordered_map<std::uint32_t, int> cand_rid;
++    std::unordered_map<std::uint32_t, std::uint32_t> cand_off;
++    std::uint32_t tick = 0, next_scan = 0, follow_sp = 0;
++
++    // mensagem tocando
++    int play_rid = -1, play_idx = -1;
++    std::vector<std::int16_t> pcm;
++    std::size_t pos = 0;
++
++    // cache de WAVs (LRU)
++    std::unordered_map<std::string, std::vector<std::int16_t>> cache;
++    std::list<std::string> lru;
++    std::vector<std::string> missing;
++    int gain = 218;  // 0.85 em Q8
++};
++
++State &st() {
++    static State s;
++    return s;
++}
++
++// Le WAV RIFF PCM 16 bits mono/estereo (8-96 kHz) e devolve PCM mono 48 kHz.
++bool load_wav(const std::string &path, std::vector<std::int16_t> &pcm) {
++    std::FILE *f = os::open(path, "rb");
++    if (!f) return false;
++    std::fseek(f, 0, SEEK_END);
++    const long n = std::ftell(f);
++    if (n < 44) {
++        std::fclose(f);
++        return false;
++    }
++    std::fseek(f, 0, SEEK_SET);
++    std::vector<std::uint8_t> d(static_cast<std::size_t>(n));
++    const std::size_t got = std::fread(d.data(), 1, d.size(), f);
++    std::fclose(f);
++    if (got != d.size()) return false;
++    if (std::memcmp(d.data(), "RIFF", 4) || std::memcmp(d.data() + 8, "WAVE", 4)) return false;
++    unsigned fmt = 0, ch = 0, rate = 0, bits = 0;
++    const std::uint8_t *data = nullptr;
++    std::size_t data_bytes = 0;
++    std::size_t pos = 12;
++    while (pos + 8 <= d.size()) {
++        const std::uint8_t *ck = d.data() + pos;
++        const std::uint32_t sz = rd32(ck + 4);
++        const std::size_t body = pos + 8;
++        if (body + sz > d.size()) break;
++        if (!std::memcmp(ck, "fmt ", 4) && sz >= 16) {
++            fmt = rd16(d.data() + body);
++            ch = rd16(d.data() + body + 2);
++            rate = rd32(d.data() + body + 4);
++            bits = rd16(d.data() + body + 14);
++        } else if (!std::memcmp(ck, "data", 4)) {
++            data = d.data() + body;
++            data_bytes = sz;
++            break;
++        }
++        pos = body + sz + (sz & 1u);
++    }
++    if (fmt != 1 || bits != 16 || ch < 1 || ch > 2 || rate < 8000 || rate > 96000 || !data || data_bytes < 2) return false;
++    const std::size_t frames = data_bytes / (2u * ch);
++    if (frames == 0) return false;
++    std::vector<float> src(frames);
++    for (std::size_t i = 0; i < frames; ++i) {
++        float v = static_cast<float>(static_cast<std::int16_t>(rd16(data + i * 2u * ch)));
++        if (ch == 2)
++            v = 0.5f * (v + static_cast<float>(static_cast<std::int16_t>(rd16(data + (i * 2u + 1u) * 2u))));
++        src[i] = v;
++    }
++    if (rate == 48000) {
++        pcm.resize(frames);
++        for (std::size_t i = 0; i < frames; ++i) pcm[i] = static_cast<std::int16_t>(std::lrint(src[i]));
++        return true;
++    }
++    const std::size_t outn = static_cast<std::size_t>(static_cast<std::uint64_t>(frames) * 48000ull / rate);
++    if (outn == 0) return false;
++    pcm.resize(outn);
++    for (std::size_t i = 0; i < outn; ++i) {
++        const double x = static_cast<double>(i) * static_cast<double>(rate) / 48000.0;
++        const std::size_t i0 = static_cast<std::size_t>(x);
++        const double fr = x - static_cast<double>(i0);
++        const float a = src[std::min(i0, frames - 1)];
++        const float b = src[std::min(i0 + 1, frames - 1)];
++        pcm[i] = static_cast<std::int16_t>(std::lrint(a + (b - a) * fr));
++    }
++    return true;
++}
++
++void load_pack() {
++    State &s = st();
++    s.loaded = true;
++    s.ok = false;
++    s.dir = os::env("PS2_VOICE_INGAME");
++    if (s.dir.empty() || s.dir == "0") return;
++    const std::string path = s.dir + "/index.txt";
++    std::FILE *f = os::open(path, "rb");
++    if (!f) {
++        std::fprintf(stderr, "[ingame] indice ausente: %s\n", path.c_str());
++        return;
++    }
++    char line[512];
++    int cur_rid = -1, expect = 0, got = 0;
++    std::unordered_map<int, int> slot_rid;
++    while (std::fgets(line, sizeof line, f)) {
++        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
++        if (line[0] == 'R') {
++            int slot = 0, n = 0;
++            unsigned span = 0, plen = 0, hash = 0;
++            if (std::sscanf(line, "R %d %x %x %x %d", &slot, &span, &plen, &hash, &n) != 5) continue;
++            if (plen == 0 || span < plen || span > kMaxScript) continue;
++            Region r;
++            r.slot = slot;
++            r.span = span;
++            r.pt_len = plen;
++            r.hash = hash;
++            cur_rid = static_cast<int>(s.regions.size());
++            s.regions.push_back(std::move(r));
++            s.by_span[span].push_back(cur_rid);
++            slot_rid[slot] = cur_rid;
++            expect = n;
++            got = 0;
++        } else if (line[0] == 'M' && cur_rid >= 0) {
++            int slot = 0, id = 0, arg = 0;
++            unsigned ini = 0, fim = 0;
++            char wav[64] = {0};
++            if (std::sscanf(line, "M %d %x %x %d %d %63s", &slot, &ini, &fim, &id, &arg, wav) != 6) continue;
++            if (slot != s.regions[cur_rid].slot) continue;
++            Msg m;
++            m.ini = ini;
++            m.fim = fim;
++            m.id = id;
++            m.arg = arg;
++            m.wav = wav;
++            s.regions[cur_rid].msgs.push_back(std::move(m));
++            ++got;
++            ++s.n_msgs;
++            if (got == expect) cur_rid = -1;
++        }
++    }
++    std::fclose(f);
++    if (s.regions.empty()) {
++        std::fprintf(stderr, "[ingame] indice vazio: %s\n", path.c_str());
++        return;
++    }
++    s.ok = true;
++    if (const char *g = std::getenv("PS2_VOICE_INGAME_GAIN")) {
++        const double v = std::atof(g);
++        if (v >= 0.0 && v <= 2.0) s.gain = static_cast<int>(v * 256.0 + 0.5);
++    }
++    std::fprintf(stderr, "[ingame] pack: %zu scripts, %zu mensagens, ganho %.2f, dir=%s\n",
++                 s.regions.size(), s.n_msgs, s.gain / 256.0, s.dir.c_str());
++}
++
++bool header_ok(std::uint32_t b, std::uint32_t e) {
++    if (b + 8 > e) return false;
++    const std::uint16_t w = ram16(b);
++    if (w == 0xFE19) {
++        return b + 10 <= e && ram16(b + 2) == 0x0008 && ram16(b + 4) == 0xFE11 &&
++               ram16(b + 6) == 0x0000 && ram16(b + 8) == 0x0001;
++    }
++    if (w == 0xFE11) {
++        return ram16(b + 2) == 0x0000 && ram16(b + 4) == 0x0001 && ram16(b + 6) == 0xFE02;
++    }
++    return false;
++}
++
++// Acha a regiao cujo script (primeiros pt_len bytes) casa com o hash. Devolve -1 se nao for.
++// Caso B: o struct.base aponta para o FE11 depois do prefixo FE19 0008 -> hash em b-4.
++int find_region(std::uint32_t b, std::uint32_t e, std::uint32_t &rel_off) {
++    State &s = st();
++    if (e <= b) return -1;
++    const std::uint32_t span = e - b;
++    auto it = s.by_span.find(span);
++    if (it != s.by_span.end()) {
++        for (int rid : it->second) {
++            const Region &r = s.regions[rid];
++            if (r.pt_len <= span && b + r.pt_len <= kRamSize && fnv1a(g_ram + b, r.pt_len) == r.hash) {
++                rel_off = 0;
++                return rid;
++            }
++        }
++    }
++    if (b >= 4 && ram16(b - 4) == 0xFE19) {
++        auto it2 = s.by_span.find(span + 4);
++        if (it2 != s.by_span.end()) {
++            for (int rid : it2->second) {
++                const Region &r = s.regions[rid];
++                if (r.pt_len <= span + 4 && b - 4 + r.pt_len <= kRamSize &&
++                    fnv1a(g_ram + b - 4, r.pt_len) == r.hash) {
++                    rel_off = 4;
++                    return rid;
++                }
++            }
++        }
++    }
++    return -1;
++}
++
++bool eval_cand(std::uint32_t sp, std::uint32_t &b, std::uint32_t &e, std::uint32_t &c, int &rid,
++               std::uint32_t &rel_off) {
++    if (sp > kRamSize - 12) return false;
++    b = ram32(sp);
++    e = ram32(sp + 4);
++    c = ram32(sp + 8);
++    if (b < 0x10000 || b >= kRamSize || e > kRamSize || e - b < 0x10 || e - b > kMaxScript) return false;
++    if (c < b || c >= e || (b & 1u) || (c & 1u)) return false;
++    State &s = st();
++    auto itb = s.cand_base.find(sp);
++    if (itb != s.cand_base.end() && itb->second == b) {
++        auto ite = s.cand_end.find(sp);
++        if (ite != s.cand_end.end() && ite->second == e) {
++            rid = s.cand_rid[sp];
++            rel_off = s.cand_off[sp];
++            return rid >= 0;
++        }
++    }
++    if (!header_ok(b, e)) {
++        s.cand_base[sp] = b;
++        s.cand_end[sp] = e;
++        s.cand_rid[sp] = -1;
++        s.cand_off[sp] = 0;
++        return false;
++    }
++    rel_off = 0;
++    rid = find_region(b, e, rel_off);
++    s.cand_base[sp] = b;
++    s.cand_end[sp] = e;
++    s.cand_rid[sp] = rid;
++    s.cand_off[sp] = rel_off;
++    return rid >= 0;
++}
++
++void scan_ram() {
++    State &s = st();
++    s.cands.clear();
++    for (std::uint32_t p = 0x10000; p + 12 <= kRamSize; p += 4) {
++        const std::uint32_t b = rd32(g_ram + p), e = rd32(g_ram + p + 4), c = rd32(g_ram + p + 8);
++        if (b < 0x10000 || b >= kRamSize || e > kRamSize || e - b < 0x10 || e - b > kMaxScript) continue;
++        if (c < b || c >= e || (b & 1u)) continue;
++        if (!header_ok(b, e)) continue;
++        std::uint32_t off = 0;
++        const int rid = find_region(b, e, off);
++        if (rid < 0) continue;
++        if (std::find(s.cands.begin(), s.cands.end(), p) == s.cands.end()) {
++            s.cands.push_back(p);
++            s.cand_base[p] = b;
++            s.cand_end[p] = e;
++            s.cand_rid[p] = rid;
++            s.cand_off[p] = off;
++        }
++    }
++}
++
++const std::vector<std::int16_t> *get_wav(const std::string &name) {
++    State &s = st();
++    auto it = s.cache.find(name);
++    if (it != s.cache.end()) {
++        s.lru.remove(name);
++        s.lru.push_back(name);
++        return &it->second;
++    }
++    std::vector<std::int16_t> pcm;
++    if (!load_wav(s.dir + "/" + name, pcm)) {
++        if (std::find(s.missing.begin(), s.missing.end(), name) == s.missing.end()) {
++            s.missing.push_back(name);
++            std::fprintf(stderr, "[ingame] WAV ausente/invalido: %s/%s\n", s.dir.c_str(), name.c_str());
++        }
++        return nullptr;
++    }
++    auto res = s.cache.emplace(name, std::move(pcm));
++    s.lru.push_back(name);
++    while (s.lru.size() > 48) {
++        const std::string old = s.lru.front();
++        s.lru.pop_front();
++        if (old != name) s.cache.erase(old);
++    }
++    return &res.first->second;
++}
++
++void stop_msg() {
++    State &s = st();
++    s.play_rid = -1;
++    s.play_idx = -1;
++    s.pcm.clear();
++    s.pos = 0;
++}
++
++void start_msg(int rid, int idx, std::uint32_t sp, std::uint32_t rel) {
++    State &s = st();
++    const Region &r = s.regions[rid];
++    const Msg &m = r.msgs[idx];
++    s.play_rid = rid;
++    s.play_idx = idx;
++    s.pcm.clear();
++    s.pos = 0;
++    if (m.wav == "-" || m.wav.empty()) {
++        std::fprintf(stderr, "[ingame] msg %d slot %d arg %d sem voz (sp=%x rel=%x)\n", m.id, r.slot,
++                     m.arg, sp, rel);
++        return;
++    }
++    const std::vector<std::int16_t> *pcm = get_wav(m.wav);
++    if (!pcm) return;
++    s.pcm = *pcm;
++    std::fprintf(stderr, "[ingame] msg %d slot %d arg %d -> %s (%.2fs, sp=%x rel=%x)\n", m.id, r.slot,
++                 m.arg, m.wav.c_str(), s.pcm.size() / 48000.0, sp, rel);
++}
++
++// Mensagem ativa na regiao para o cursor rel: a ultima com ini <= rel. O cursor avanca
++// durante o typewriter (mesma mensagem) e so muda de mensagem ao chegar no FE16 seguinte.
++int msg_at(const Region &r, std::uint32_t rel) {
++    if (rel > r.pt_len) return -1;
++    int idx = -1;
++    for (int i = static_cast<int>(r.msgs.size()) - 1; i >= 0; --i) {
++        if (rel >= r.msgs[i].ini) {
++            idx = i;
++            break;
++        }
++    }
++    return idx;
++}
++
++}  // namespace
++
++void audio_mix(std::int16_t *out, std::size_t frames) {
++    State &s = st();
++    if (!s.loaded) load_pack();
++    if (!s.ok) return;
++    if (film::playing()) {
++        if (s.play_rid >= 0) stop_msg();
++        s.follow_sp = 0;
++        s.next_scan = 0;
++        return;
++    }
++    ++s.tick;
++    if (s.cands.empty() || s.tick >= s.next_scan) {
++        scan_ram();
++        s.next_scan = s.tick + kScanEvery;
++    }
++
++    // procura a mensagem ativa: primeiro no candidato que estamos seguindo, senao em qualquer um
++    int chosen_rid = -1, chosen_idx = -1;
++    std::uint32_t chosen_sp = 0, chosen_rel = 0;
++    bool have_follow = false;
++    for (int pass = 0; pass < 2 && chosen_rid < 0; ++pass) {
++        for (std::uint32_t sp : s.cands) {
++            if (pass == 0 && s.follow_sp && sp != s.follow_sp) continue;
++            std::uint32_t b = 0, e = 0, c = 0, off = 0;
++            int rid = -1;
++            if (!eval_cand(sp, b, e, c, rid, off)) continue;
++            const Region &r = s.regions[rid];
++            const std::uint32_t rel = (c - b) + off;
++            const int idx = msg_at(r, rel);
++            if (idx < 0) continue;
++            if (pass == 0) have_follow = true;
++            if (s.follow_sp && sp == s.follow_sp) {
++                chosen_rid = rid;
++                chosen_idx = idx;
++                chosen_sp = sp;
++                chosen_rel = rel;
++                break;
++            }
++            if (chosen_rid < 0) {
++                chosen_rid = rid;
++                chosen_idx = idx;
++                chosen_sp = sp;
++                chosen_rel = rel;
++            }
++        }
++    }
++    if (chosen_rid < 0) {
++        if (s.play_rid >= 0) stop_msg();
++        if (!have_follow) s.follow_sp = 0;
++    } else {
++        s.follow_sp = chosen_sp;
++        if (s.play_rid != chosen_rid || s.play_idx != chosen_idx) start_msg(chosen_rid, chosen_idx, chosen_sp, chosen_rel);
++    }
++
++    if (s.play_rid >= 0 && s.pos < s.pcm.size()) {
++        const std::size_t n = s.pcm.size();
++        const std::int16_t *src = s.pcm.data();
++        const int gain = s.gain;
++        for (std::size_t i = 0; i < frames && s.pos < n; ++i) {
++            const int v = (static_cast<int>(src[s.pos++]) * gain) >> 8;
++            const int l = static_cast<int>(out[2 * i]) + v;
++            const int r = static_cast<int>(out[2 * i + 1]) + v;
++            out[2 * i] = static_cast<std::int16_t>(std::clamp(l, -32768, 32767));
++            out[2 * i + 1] = static_cast<std::int16_t>(std::clamp(r, -32768, 32767));
++        }
++    }
++}
++
++}  // namespace ps2::ingame
+diff --git a/runtime/src/iop/spu2.cpp b/runtime/src/iop/spu2.cpp
+index a5cf73b..4a23cd3 100644
+--- a/runtime/src/iop/spu2.cpp
++++ b/runtime/src/iop/spu2.cpp
+@@ -6,6 +6,7 @@
+ #include "spu2_gauss.hpp"
+ #include "../load_stats.hpp"
+ #include "ps2/film.hpp"
++#include "ps2/ingame.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/snapshot.hpp"
+ 
+@@ -974,6 +975,7 @@ void tick() {
+         // BulletsRecomp: o audio dos filmes .PSS (player nativo, runtime/src/film.cpp) entra aqui: soma o PCM do filme
+         // no lote e usa os quadros emitidos como relogio do filme.
+         film::audio_mix(out, kBatch);
++        ingame::audio_mix(out, kBatch);
+         g_chip_wav.write(out, kBatch);
+         g_out_wav.write(out, kBatch);
+         if (g_sink) g_sink(out, kBatch);

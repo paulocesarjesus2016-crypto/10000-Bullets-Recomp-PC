@@ -25,4 +25,5 @@ __pycache__/
 
 # Gravações de dubladores (vozes reais locais) e roteiro/gravações cruas (fora do repositório e do zip)
 /pack/vozes/
+/pack/vozes_ingame/
 /gravacoes/

@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.8.7";
+constexpr const wchar_t* kLauncherVersion = L"0.8.8";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -114,6 +114,7 @@ struct Paths {
     std::wstring packSourceDir; // root\pack\xbox (pack de botões Xbox, opcional; sem assets do jogo)
     std::wstring packTtsDir;   // root\pack\tts (dublagem pt-BR dos filmes por TTS local; opcional, fora do zip)
     std::wstring packVozesDir; // root\pack\vozes (gravacoes de dubladores reais; prioridade sobre o TTS; fora do zip)
+    std::wstring packVozesIngameDir; // root\pack\vozes_ingame (dublagem pt-BR das falas dentro do jogo; fora do zip)
     std::wstring musicIndexPath; // saves\music\index.txt
     std::wstring buildScript; // root\scripts\build-game.ps1
     std::wstring compilerExe; // backend\tools\portable\llvm-mingw\bin\clang++.exe

@@ -150,6 +150,20 @@ bool dirHasPng(const std::wstring& path) {
     return false;
 }
 
+// Pack de dublagem in-game (pack\vozes_ingame): index.txt na raiz + WAVs uNNN.wav.
+bool dirHasIngamePack(const std::wstring& path) {
+    if (!dirExists(path)) return false;
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::path(joinPath(path, L"index.txt")), ec)) return false;
+    for (const auto& entry : fs::directory_iterator(fs::path(path), ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file()) continue;
+        const std::wstring name = toLower(entry.path().filename().wstring());
+        if (name.size() >= 4 && name.substr(name.size() - 4) == L".wav") return true;
+    }
+    return false;
+}
+
 // Pack de dublagem (gravacoes de dubladores em pack\vozes ou TTS local em pack\tts):
 // <pasta>\<bloco>\<indice>.wav (um subdiretorio por bloco de legenda).
 bool dirHasTtsPack(const std::wstring& path) {
@@ -1493,6 +1507,7 @@ Paths resolvePaths(const std::wstring& exePath, const std::wstring& configPath, 
     p.packSourceDir = joinPath(joinPath(p.rootDir, L"pack"), L"xbox");
     p.packTtsDir = joinPath(joinPath(p.rootDir, L"pack"), L"tts");
     p.packVozesDir = joinPath(joinPath(p.rootDir, L"pack"), L"vozes");
+    p.packVozesIngameDir = joinPath(joinPath(p.rootDir, L"pack"), L"vozes_ingame");
     p.musicIndexPath = joinPath(p.musicDir, L"index.txt");
     p.buildScript = joinPath(p.scriptsDir, L"build-game.ps1");
     p.compilerExe = joinPath(joinPath(joinPath(joinPath(joinPath(p.backendDir, L"tools"), L"portable"), L"llvm-mingw"), L"bin"), L"clang++.exe");
@@ -1614,6 +1629,11 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
         plan.env.emplace_back(L"PS2_TTS_PACK", paths.packTtsDir);
     else
         plan.env.emplace_back(L"PS2_TTS_PACK", L"");
+    // Dublagem pt-BR das falas dentro do jogo (pack\vozes_ingame): index.txt + WAVs uNNN.wav.
+    if (dirHasIngamePack(paths.packVozesIngameDir))
+        plan.env.emplace_back(L"PS2_VOICE_INGAME", paths.packVozesIngameDir);
+    else
+        plan.env.emplace_back(L"PS2_VOICE_INGAME", L"");
     if (cfg.skillPoints > 0)
         plan.env.emplace_back(L"PS2_SKILL_POINTS", std::to_wstring(cfg.skillPoints));
     else

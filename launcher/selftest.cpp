@@ -409,6 +409,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                   paths.packSourceDir == L"C:\\Games\\BulletsRecomp\\pack\\xbox" &&
                   paths.packTtsDir == L"C:\\Games\\BulletsRecomp\\pack\\tts" &&
                   paths.packVozesDir == L"C:\\Games\\BulletsRecomp\\pack\\vozes" &&
+                  paths.packVozesIngameDir == L"C:\\Games\\BulletsRecomp\\pack\\vozes_ingame" &&
                   paths.buildScript == L"C:\\Games\\BulletsRecomp\\scripts\\build-game.ps1";
         r.check(ok, L"paths", L"estrutura de pastas resolvida a partir do .exe", L"caminho resolvido diferente do esperado: runner=" + paths.runnerExe);
     }
@@ -493,6 +494,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         // Sem WAVs em pack\tts o plano não exporta PS2_TTS_PACK; sem WAVs em pack\vozes, nem PS2_VOICE_PACK.
         ok2 = ok2 && envValue(p2, L"PS2_TTS_PACK", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_VOICE_PACK", f) == L"" && f;
+        ok2 = ok2 && envValue(p2, L"PS2_VOICE_INGAME", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_SKILL_POINTS", f) == L"" && f;
         for (const auto& [k, v] : p2.env) {
             if (k == L"PS2_PRESENT_MODE" || k == L"PS2_EE_SPEED") ok2 = false;
@@ -577,15 +579,27 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         okTts = okTts && pTtsEmpty.ok && envValue(pTtsEmpty, L"PS2_TTS_PACK", f) == L"" && f &&
                 envValue(pTtsEmpty, L"PS2_VOICE_PACK", f) == L"" && f;
         okNoPatches = okNoPatches && okTts && okVoice;
+        // Pack de dublagem in-game (index.txt + WAVs uNNN.wav): so exporta PS2_VOICE_INGAME com os dois presentes.
+        ensureDir(tmpPaths.packVozesIngameDir);
+        writeFileText(joinPath(tmpPaths.packVozesIngameDir, L"index.txt"), L"# vazio\r\n");
+        LaunchPlan pIngameIndex = buildLaunchPlan(tmpPaths, minimal, iso, false);
+        bool okIngame = pIngameIndex.ok && envValue(pIngameIndex, L"PS2_VOICE_INGAME", f) == L"" && f;
+        writeFileText(joinPath(tmpPaths.packVozesIngameDir, L"u000.wav"), L"RIFF");
+        LaunchPlan pIngame = buildLaunchPlan(tmpPaths, minimal, iso, false);
+        okIngame = okIngame && pIngame.ok && envValue(pIngame, L"PS2_VOICE_INGAME", f) == tmpPaths.packVozesIngameDir && f;
+        fs::remove(fs::path(joinPath(tmpPaths.packVozesIngameDir, L"u000.wav")), ec);
+        LaunchPlan pIngameNoWav = buildLaunchPlan(tmpPaths, minimal, iso, false);
+        okIngame = okIngame && pIngameNoWav.ok && envValue(pIngameNoWav, L"PS2_VOICE_INGAME", f) == L"" && f;
+        okNoPatches = okNoPatches && okIngame;
 
         // Com checkFiles=true e runner inexistente, o plano precisa falhar com mensagem útil.
         LaunchPlan p3 = buildLaunchPlan(paths, minimal, iso, true);
         bool ok3 = !p3.ok && contains(p3.error, L"Runner");
         r.check(ok && ok2 && okSkill && okMem && okNoPatches && ok3, L"launch-plan",
-                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 8 mods de jogo, HD REMASTER), --patches, PS2_VOICE_PACK, PS2_TTS_PACK e erro de runner ausente ok",
+                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 8 mods de jogo, HD REMASTER), --patches, PS2_VOICE_PACK, PS2_TTS_PACK, PS2_VOICE_INGAME e erro de runner ausente ok",
                 L"plano de execução inesperado (p1=" + std::to_wstring(ok) + L" p2=" + std::to_wstring(ok2) + L" skill=" +
                     std::to_wstring(okSkill) + L" mempatch=" + std::to_wstring(okMem) + L" patches=" + std::to_wstring(okNoPatches) +
-                    L" tts=" + std::to_wstring(okTts) + L" voice=" + std::to_wstring(okVoice) + L" check=" + std::to_wstring(ok3) + L")");
+                    L" tts=" + std::to_wstring(okTts) + L" voice=" + std::to_wstring(okVoice) + L" ingame=" + std::to_wstring(okIngame) + L" check=" + std::to_wstring(ok3) + L")");
     }
     {
         std::wstring cmd = buildGameCommand(paths, L"J:\\JOGOS PS2\\10.000 BULLETS.iso", L"C:\\Games\\BulletsRecomp\\saves\\logs\\build-1.log");
