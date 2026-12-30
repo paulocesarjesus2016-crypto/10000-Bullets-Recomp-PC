@@ -150,7 +150,8 @@ bool dirHasPng(const std::wstring& path) {
     return false;
 }
 
-// Pack de dublagem TTS local: <pasta>\<bloco>\<indice>.wav (um subdiretorio por bloco de legenda).
+// Pack de dublagem (gravacoes de dubladores em pack\vozes ou TTS local em pack\tts):
+// <pasta>\<bloco>\<indice>.wav (um subdiretorio por bloco de legenda).
 bool dirHasTtsPack(const std::wstring& path) {
     if (!dirExists(path)) return false;
     std::error_code ec;
@@ -1491,6 +1492,7 @@ Paths resolvePaths(const std::wstring& exePath, const std::wstring& configPath, 
     p.packPtbrDir = joinPath(joinPath(p.rootDir, L"pack"), L"ptbr");
     p.packSourceDir = joinPath(joinPath(p.rootDir, L"pack"), L"xbox");
     p.packTtsDir = joinPath(joinPath(p.rootDir, L"pack"), L"tts");
+    p.packVozesDir = joinPath(joinPath(p.rootDir, L"pack"), L"vozes");
     p.musicIndexPath = joinPath(p.musicDir, L"index.txt");
     p.buildScript = joinPath(p.scriptsDir, L"build-game.ps1");
     p.compilerExe = joinPath(joinPath(joinPath(joinPath(joinPath(p.backendDir, L"tools"), L"portable"), L"llvm-mingw"), L"bin"), L"clang++.exe");
@@ -1601,8 +1603,13 @@ LaunchPlan buildLaunchPlan(const Paths& basePaths, const Config& cfg, const IsoI
         plan.env.emplace_back(L"PS2_DISC_PATCH", discPatch);
     else
         plan.env.emplace_back(L"PS2_DISC_PATCH", L"");
-    // Dublagem pt-BR dos filmes: pack TTS local em pack\tts (gerado na maquina do usuario; fora do zip).
-    // Sem WAVs no pack a variavel fica vazia e o runtime toca o audio original do filme.
+    // Dublagem pt-BR dos filmes: gravacoes de dubladores em pack\vozes (prioridade fala a fala) e TTS local
+    // em pack\tts (reserva). Os dois ficam fora do zip; sem WAVs a variavel fica vazia e o runtime segue
+    // com o audio original do filme (ou com o outro pack, se houver).
+    if (dirHasTtsPack(paths.packVozesDir))
+        plan.env.emplace_back(L"PS2_VOICE_PACK", paths.packVozesDir);
+    else
+        plan.env.emplace_back(L"PS2_VOICE_PACK", L"");
     if (dirHasTtsPack(paths.packTtsDir))
         plan.env.emplace_back(L"PS2_TTS_PACK", paths.packTtsDir);
     else

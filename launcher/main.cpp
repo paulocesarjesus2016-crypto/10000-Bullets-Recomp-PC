@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Dublagem pt-BR dos filmes por TTS local (voz Microsoft Daniel): 41 blocos, 324 falas; o pack fica em pack\\tts, gerado na sua máquina",
-        L"• Prólogo EV1_4/1_01 dublado: as 4 falas (0–16 s) em pt-BR e o áudio original atenuado enquanto a fala toca",
-        L"• Launcher 0.8.4 exporta PS2_TTS_PACK quando há WAVs em pack\\tts; sem o pack o filme segue com o áudio original",
-        L"• Filmes .PSS: player nativo (FFmpeg LGPL), legendas pt-BR (41 blocos, 324 textos) e áudio SSbd corrigido; Fases 2–5 ficam para as próximas versões",
+        L"• Dublagem pt-BR dos filmes: gravações de dubladores (pack\\vozes) têm prioridade sobre o TTS local (pack\\tts), fala a fala",
+        L"• Importador scripts\\dub\\importar-gravacoes.ps1: converte WAVs B01_F01.wav para 48 kHz mono, corta silêncio e confere a duração-alvo",
+        L"• Roteiro de gravação (--roteiro) com 41 blocos, 324 falas, tempos e textos pt-BR; launcher 0.8.5 exporta PS2_VOICE_PACK e PS2_TTS_PACK",
+        L"• Prólogo EV1_4/1_01: 4 falas dubladas (gravadas ou TTS) e áudio original atenuado enquanto a fala toca; sem pack fica o áudio original",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

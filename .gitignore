@@ -3,6 +3,8 @@
 /launcher/build/
 /backend/
 /saves/
+__pycache__/
+*.pyc
 
 # Logs, capturas e artefatos de teste
 *.log
@@ -20,3 +22,7 @@
 
 # Dublagem TTS local (gerada na máquina do usuário; fora do repositório e do zip)
 /pack/tts/
+
+# Gravações de dubladores (vozes reais locais) e roteiro/gravações cruas (fora do repositório e do zip)
+/pack/vozes/
+/gravacoes/
