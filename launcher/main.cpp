@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Dublagem pt-BR das falas dentro do jogo (clube, rua, missões): 643 vozes em pack\\vozes_ingame, 808 de 846 mensagens",
-        L"• Runtime 0.8.8 (patch 0015): detecta a mensagem do jogo na RAM e toca o WAV pt-BR correspondente (PS2_VOICE_INGAME)",
-        L"• 35 patches de tamanho da tabela de scripts no bullets-ptbr.pnach e bullets-ptbr-disc.bin remontado: sem truncamento",
-        L"• Áudio dos filmes corrigido (falas refeitas, 0 artefato ponto no QA final); launcher 0.8.8 exporta PS2_VOICE_INGAME",
+        L"• Tela preta intermitente corrigida: a varredura de RAM do áudio in-game foi fracionada e não trava mais o boot",
+        L"• Dublagem pt-BR das falas dentro do jogo: 643 vozes em pack\\vozes_ingame, 808 de 846 mensagens",
+        L"• Runtime 0.8.9 (patch 0015 atualizado): detecta a mensagem do jogo na RAM e toca o WAV pt-BR (PS2_VOICE_INGAME)",
+        L"• Áudio dos filmes com 0 artefato ponto no QA final; launcher 0.8.9 exporta PS2_VOICE_INGAME",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

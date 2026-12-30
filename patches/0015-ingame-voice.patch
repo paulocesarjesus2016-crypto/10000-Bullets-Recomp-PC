@@ -37,10 +37,10 @@ index 0000000..df5e360
 +}  // namespace ps2::ingame
 diff --git a/runtime/src/ingame.cpp b/runtime/src/ingame.cpp
 new file mode 100644
-index 0000000..17e1c70
+index 0000000..3b7af82
 --- /dev/null
 +++ b/runtime/src/ingame.cpp
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,493 @@
 +// Dublagem pt-BR das falas dentro do jogo. Ver runtime/include/ps2/ingame.hpp.
 +
 +#include "ps2/ingame.hpp"
@@ -64,7 +64,10 @@ index 0000000..17e1c70
 +namespace {
 +
 +constexpr std::uint32_t kMaxScript = 0x1400;   // maior script PT (~0x720 B) com folga
-+constexpr std::uint32_t kScanEvery = 750;      // lotes de 32 amostras (0,5 s)
++constexpr std::uint32_t kScanEvery = 750;      // lotes de 32 amostras (0,5 s) para uma varredura completa
++constexpr std::uint32_t kScanStart = 0x10000;
++constexpr std::uint32_t kScanPerTick = 11164;  // (kRamSize - kScanStart) / 4 / kScanEvery, arredondado para cima
++static_assert(kScanPerTick * kScanEvery * 4u >= kRamSize - kScanStart, "varredura completa dentro de kScanEvery lotes");
 +
 +inline std::uint16_t rd16(const std::uint8_t *p) {
 +    return static_cast<std::uint16_t>(p[0] | (static_cast<std::uint16_t>(p[1]) << 8));
@@ -113,7 +116,10 @@ index 0000000..17e1c70
 +    std::unordered_map<std::uint32_t, std::uint32_t> cand_base, cand_end;
 +    std::unordered_map<std::uint32_t, int> cand_rid;
 +    std::unordered_map<std::uint32_t, std::uint32_t> cand_off;
-+    std::uint32_t tick = 0, next_scan = 0, follow_sp = 0;
++    std::uint32_t tick = 0, follow_sp = 0;
++    std::uint32_t scan_pos = kScanStart;
++    std::vector<std::uint32_t> next_cands;
++    bool need_full_scan = true;  // primeira leitura e inicio de cena depois de um filme
 +
 +    // mensagem tocando
 +    int play_rid = -1, play_idx = -1;
@@ -342,25 +348,46 @@ index 0000000..17e1c70
 +    return rid >= 0;
 +}
 +
-+void scan_ram() {
++void candidate_at(State &s, std::uint32_t p) {
++    const std::uint32_t b = rd32(g_ram + p), e = rd32(g_ram + p + 4), c = rd32(g_ram + p + 8);
++    if (b < 0x10000 || b >= kRamSize || e > kRamSize || e - b < 0x10 || e - b > kMaxScript) return;
++    if (c < b || c >= e || (b & 1u)) return;
++    if (!header_ok(b, e)) return;
++    std::uint32_t off = 0;
++    const int rid = find_region(b, e, off);
++    if (rid < 0) return;
++    s.next_cands.push_back(p);
++    s.cand_base[p] = b;
++    s.cand_end[p] = e;
++    s.cand_rid[p] = rid;
++    s.cand_off[p] = off;
++}
++
++void scan_finish() {
 +    State &s = st();
-+    s.cands.clear();
-+    for (std::uint32_t p = 0x10000; p + 12 <= kRamSize; p += 4) {
-+        const std::uint32_t b = rd32(g_ram + p), e = rd32(g_ram + p + 4), c = rd32(g_ram + p + 8);
-+        if (b < 0x10000 || b >= kRamSize || e > kRamSize || e - b < 0x10 || e - b > kMaxScript) continue;
-+        if (c < b || c >= e || (b & 1u)) continue;
-+        if (!header_ok(b, e)) continue;
-+        std::uint32_t off = 0;
-+        const int rid = find_region(b, e, off);
-+        if (rid < 0) continue;
-+        if (std::find(s.cands.begin(), s.cands.end(), p) == s.cands.end()) {
-+            s.cands.push_back(p);
-+            s.cand_base[p] = b;
-+            s.cand_end[p] = e;
-+            s.cand_rid[p] = rid;
-+            s.cand_off[p] = off;
-+        }
-+    }
++    s.cands.swap(s.next_cands);
++    s.next_cands.clear();
++    s.scan_pos = kScanStart;
++}
++
++// Varredura completa sincrona: so na primeira leitura e no inicio de uma cena depois de um filme,
++// para a primeira fala nao atrasar.
++void scan_all() {
++    State &s = st();
++    s.next_cands.clear();
++    for (std::uint32_t p = kScanStart; p + 12 <= kRamSize; p += 4) candidate_at(s, p);
++    scan_finish();
++}
++
++// Varredura incremental: espalha a leitura da RAM por kScanEvery lotes de audio em vez de
++// bloquear o lote inteiro de uma vez. Antes, sem candidatos (telas de abertura, sem dialogo),
++// a varredura rodava a cada lote de 32 amostras e travava o jogo em tela preta.
++void scan_step() {
++    State &s = st();
++    const std::uint32_t limit = std::min<std::uint32_t>(kRamSize, s.scan_pos + kScanPerTick * 4u);
++    for (std::uint32_t p = s.scan_pos; p + 12 <= kRamSize && p < limit; p += 4) candidate_at(s, p);
++    s.scan_pos = limit;
++    if (s.scan_pos + 12 > kRamSize) scan_finish();
 +}
 +
 +const std::vector<std::int16_t> *get_wav(const std::string &name) {
@@ -440,13 +467,18 @@ index 0000000..17e1c70
 +    if (film::playing()) {
 +        if (s.play_rid >= 0) stop_msg();
 +        s.follow_sp = 0;
-+        s.next_scan = 0;
++        s.cands.clear();
++        s.next_cands.clear();
++        s.scan_pos = kScanStart;
++        s.need_full_scan = true;
 +        return;
 +    }
 +    ++s.tick;
-+    if (s.cands.empty() || s.tick >= s.next_scan) {
-+        scan_ram();
-+        s.next_scan = s.tick + kScanEvery;
++    if (s.need_full_scan) {
++        s.need_full_scan = false;
++        scan_all();
++    } else {
++        scan_step();
 +    }
 +
 +    // procura a mensagem ativa: primeiro no candidato que estamos seguindo, senao em qualquer um
