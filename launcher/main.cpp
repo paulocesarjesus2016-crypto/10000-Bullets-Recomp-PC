@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Tela preta intermitente corrigida: a varredura de RAM do áudio in-game foi fracionada e não trava mais o boot",
-        L"• Dublagem pt-BR das falas dentro do jogo: 643 vozes em pack\\vozes_ingame, 808 de 846 mensagens",
-        L"• Runtime 0.8.9 (patch 0015 atualizado): detecta a mensagem do jogo na RAM e toca o WAV pt-BR (PS2_VOICE_INGAME)",
-        L"• Áudio dos filmes com 0 artefato ponto no QA final; launcher 0.8.9 exporta PS2_VOICE_INGAME",
+        L"• Dublagem in-game: o áudio original abaixa com rampa suave enquanto a voz pt-BR toca e volta sem estalo",
+        L"• 643 vozes in-game regravadas/compactadas: 4.579 s → 3.094 s, falas lentas e pausas longas do XTTS corrigidas",
+        L"• Filmes: 52 falas ajustadas para caber na legenda (0 sobreposição) e atuação do filme abaixa só durante cada fala",
+        L"• Runtime 0.8.10 (patch 0015 atualizado) e launcher 0.8.10; pacote de dublagem atualizado como asset extra",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
