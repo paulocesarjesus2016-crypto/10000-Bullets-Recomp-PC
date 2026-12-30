@@ -407,6 +407,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
                   paths.texpackDir == L"C:\\Games\\BulletsRecomp\\saves\\texpack" &&
                   paths.packPtbrDir == L"C:\\Games\\BulletsRecomp\\pack\\ptbr" &&
                   paths.packSourceDir == L"C:\\Games\\BulletsRecomp\\pack\\xbox" &&
+                  paths.packTtsDir == L"C:\\Games\\BulletsRecomp\\pack\\tts" &&
                   paths.buildScript == L"C:\\Games\\BulletsRecomp\\scripts\\build-game.ps1";
         r.check(ok, L"paths", L"estrutura de pastas resolvida a partir do .exe", L"caminho resolvido diferente do esperado: runner=" + paths.runnerExe);
     }
@@ -458,6 +459,7 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         ok = ok && envValue(p1, L"PS2_MEMPATCH", f) == L"" && f;         // arquivo ainda não gerado
         ok = ok && envValue(p1, L"PS2_TEX_PACK", f) == L"" && f;         // pasta ainda não sincronizada
         ok = ok && envValue(p1, L"PS2_DISC_PATCH", f) == L"" && f;       // patch de tradução ainda não gerado
+        ok = ok && envValue(p1, L"PS2_TTS_PACK", f) == L"" && f;         // pack de dublagem TTS ausente
         ok = ok && envValue(p1, L"PS2_TEX_DUMP", f) == L"" && f;
         ok = ok && envValue(p1, L"PS2_PRESENT_MODE", f) == L"fifo" && f;
         ok = ok && envValue(p1, L"PS2_EE_SPEED", f) == L"200" && f;
@@ -486,6 +488,8 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         // O pack de texturas da tradução pt-BR vale mesmo com o chip de botões Xbox desligado:
         // havendo PNGs em saves\texpack (aqui o fake.png), o plano exporta PS2_TEX_PACK.
         ok2 = ok2 && envValue(p2, L"PS2_TEX_PACK", f) == tmpPaths.texpackDir && f;
+        // Sem WAVs em pack\tts o plano não exporta PS2_TTS_PACK.
+        ok2 = ok2 && envValue(p2, L"PS2_TTS_PACK", f) == L"" && f;
         ok2 = ok2 && envValue(p2, L"PS2_SKILL_POINTS", f) == L"" && f;
         for (const auto& [k, v] : p2.env) {
             if (k == L"PS2_PRESENT_MODE" || k == L"PS2_EE_SPEED") ok2 = false;
@@ -547,15 +551,25 @@ int runSelfTest(const std::wstring& exeDir, const std::wstring& configOverride, 
         LaunchPlan pDisc = buildLaunchPlan(tmpPaths, enabled, iso, false);
         bool okDisc = pDisc.ok && envValue(pDisc, L"PS2_DISC_PATCH", f) == discPatch && f;
         okNoPatches = okNoPatches && okDisc;
+        // Pack de dublagem TTS local (pack\tts\<bloco>\<indice>.wav): só exporta PS2_TTS_PACK havendo WAVs.
+        ensureDir(joinPath(tmpPaths.packTtsDir, L"1"));
+        const std::wstring fakeWav = joinPath(joinPath(tmpPaths.packTtsDir, L"1"), L"0.wav");
+        writeFileText(fakeWav, L"RIFF");
+        LaunchPlan pTts = buildLaunchPlan(tmpPaths, minimal, iso, false);
+        bool okTts = pTts.ok && envValue(pTts, L"PS2_TTS_PACK", f) == tmpPaths.packTtsDir && f;
+        fs::remove(fs::path(fakeWav), ec);
+        LaunchPlan pTtsEmpty = buildLaunchPlan(tmpPaths, minimal, iso, false);
+        okTts = okTts && pTtsEmpty.ok && envValue(pTtsEmpty, L"PS2_TTS_PACK", f) == L"" && f;
+        okNoPatches = okNoPatches && okTts;
 
         // Com checkFiles=true e runner inexistente, o plano precisa falhar com mensagem útil.
         LaunchPlan p3 = buildLaunchPlan(paths, minimal, iso, true);
         bool ok3 = !p3.ok && contains(p3.error, L"Runner");
         r.check(ok && ok2 && okSkill && okMem && okNoPatches && ok3, L"launch-plan",
-                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 8 mods de jogo, HD REMASTER), --patches e erro de runner ausente ok",
+                L"argumentos, variáveis de ambiente (carregamento rápido, modo PC, botões Xbox, pontos de habilidade, 8 mods de jogo, HD REMASTER), --patches, PS2_TTS_PACK e erro de runner ausente ok",
                 L"plano de execução inesperado (p1=" + std::to_wstring(ok) + L" p2=" + std::to_wstring(ok2) + L" skill=" +
                     std::to_wstring(okSkill) + L" mempatch=" + std::to_wstring(okMem) + L" patches=" + std::to_wstring(okNoPatches) +
-                    L" check=" + std::to_wstring(ok3) + L")");
+                    L" tts=" + std::to_wstring(okTts) + L" check=" + std::to_wstring(ok3) + L")");
     }
     {
         std::wstring cmd = buildGameCommand(paths, L"J:\\JOGOS PS2\\10.000 BULLETS.iso", L"C:\\Games\\BulletsRecomp\\saves\\logs\\build-1.log");

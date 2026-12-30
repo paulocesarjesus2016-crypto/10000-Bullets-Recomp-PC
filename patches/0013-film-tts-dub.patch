@@ -1,0 +1,283 @@
+diff --git a/runtime/src/film.cpp b/runtime/src/film.cpp
+--- a/runtime/src/film.cpp
++++ b/runtime/src/film.cpp
+@@ -23,6 +23,7 @@
+ #include <mutex>
+ #include <string>
+ #include <thread>
++#include <utility>
+ #include <vector>
+ 
+ #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+@@ -133,6 +134,20 @@ struct SubCache {
+     std::vector<std::uint32_t> layer;  // kCanvasW x kCanvasH, RGBA reto (alfa 0 fora do texto)
+ };
+ 
++// Dublagem pt-BR dos filmes (pack local, fora do repositorio): um WAV PCM 16 bits mono por
++// fala, em <pack>/<sub>/<indice>.wav (sub = bloco de legenda 1..41; indice = ordem da entrada).
++// A fala comeca junto com a legenda e, enquanto toca (mais o fim da legenda), o PCM original
++// do filme e atenuado para a voz em ingles nao competir com o TTS.
++struct TtsClip {
++    std::uint64_t start = 0;     // amostra do filme (48 kHz) em que o TTS comeca
++    std::uint64_t duck_end = 0;  // fim da janela de atenuacao do audio original (48 kHz)
++    std::vector<std::int16_t> pcm;  // mono 48 kHz
++};
++
++struct TtsWindow {
++    std::uint64_t start = 0, end = 0;
++};
++
+ struct Player {
+     std::mutex mu;
+     std::condition_variable cv;
+@@ -173,6 +188,14 @@ struct Player {
+     // Relogio (avancado em audio_mix; lido em film_step)
+     std::uint64_t clock_samples = 0;
+ 
++    // Dublagem TTS do filme atual (vazia quando nao ha pack PS2_TTS_PACK ou o filme nao tem bloco)
++    std::vector<TtsClip> tts_clips;
++    std::vector<TtsWindow> tts_windows;
++    std::size_t tts_next = 0;       // proxima fala ainda nao iniciada
++    bool tts_active = false;
++    std::size_t tts_active_idx = 0;
++    std::uint64_t tts_active_start = 0;
++
+     // Estado so da thread de emulacao (sem lock)
+     std::uint64_t display_index = 0;
+     std::vector<std::uint32_t> cur_rgba;
+@@ -195,6 +218,137 @@ Player &player() {
+     return *p;
+ }
+ 
++std::uint16_t rd16(const std::uint8_t *p) {
++    return static_cast<std::uint16_t>(p[0]) | static_cast<std::uint16_t>(p[1] << 8);
++}
++
++std::uint32_t rd32(const std::uint8_t *p) {
++    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
++           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
++}
++
++// Le um WAV RIFF PCM 16 bits (mono ou estereo, qualquer taxa entre 8 e 96 kHz) e devolve PCM mono
++// a 48 kHz (o pack gerado por scripts/tts/make_tts_pack.py ja sai 48 kHz mono; a reamostragem
++// linear cobre WAVs feitos a mao com outra taxa).
++bool load_tts_wav(const std::string &path, std::vector<std::int16_t> &pcm) {
++    std::FILE *f = os::open(path, "rb");
++    if (!f) return false;
++    std::fseek(f, 0, SEEK_END);
++    const long n = std::ftell(f);
++    if (n < 44) {
++        std::fclose(f);
++        return false;
++    }
++    std::fseek(f, 0, SEEK_SET);
++    std::vector<std::uint8_t> d(static_cast<std::size_t>(n));
++    const std::size_t got = std::fread(d.data(), 1, d.size(), f);
++    std::fclose(f);
++    if (got != d.size()) return false;
++    if (std::memcmp(d.data(), "RIFF", 4) || std::memcmp(d.data() + 8, "WAVE", 4)) return false;
++    unsigned fmt = 0, ch = 0, rate = 0, bits = 0;
++    const std::uint8_t *data = nullptr;
++    std::size_t data_bytes = 0;
++    std::size_t pos = 12;
++    while (pos + 8 <= d.size()) {
++        const std::uint8_t *ck = d.data() + pos;
++        const std::uint32_t sz = rd32(ck + 4);
++        const std::size_t body = pos + 8;
++        if (body + sz > d.size()) break;
++        if (!std::memcmp(ck, "fmt ", 4) && sz >= 16) {
++            fmt = rd16(d.data() + body);
++            ch = rd16(d.data() + body + 2);
++            rate = rd32(d.data() + body + 4);
++            bits = rd16(d.data() + body + 14);
++        } else if (!std::memcmp(ck, "data", 4)) {
++            data = d.data() + body;
++            data_bytes = sz;
++            break;
++        }
++        pos = body + sz + (sz & 1u);
++    }
++    if (fmt != 1 || bits != 16 || ch < 1 || ch > 2 || rate < 8000 || rate > 96000 || !data || data_bytes < 2) return false;
++    const std::size_t frames = data_bytes / (2u * ch);
++    if (frames == 0) return false;
++    std::vector<float> src(frames);
++    for (std::size_t i = 0; i < frames; ++i) {
++        float v = static_cast<float>(static_cast<std::int16_t>(rd16(data + i * 2u * ch)));
++        if (ch == 2)
++            v = 0.5f * (v + static_cast<float>(static_cast<std::int16_t>(rd16(data + (i * 2u + 1u) * 2u))));
++        src[i] = v;
++    }
++    if (rate == 48000) {
++        pcm.resize(frames);
++        for (std::size_t i = 0; i < frames; ++i) pcm[i] = static_cast<std::int16_t>(std::lrint(src[i]));
++        return true;
++    }
++    const std::size_t outn = static_cast<std::size_t>(static_cast<std::uint64_t>(frames) * 48000ull / rate);
++    if (outn == 0) return false;
++    pcm.resize(outn);
++    for (std::size_t i = 0; i < outn; ++i) {
++        const double x = static_cast<double>(i) * static_cast<double>(rate) / 48000.0;
++        const std::size_t i0 = static_cast<std::size_t>(x);
++        const double fr = x - static_cast<double>(i0);
++        const float a = src[std::min(i0, frames - 1)];
++        const float b = src[std::min(i0 + 1, frames - 1)];
++        pcm[i] = static_cast<std::int16_t>(std::lrint(a + (b - a) * fr));
++    }
++    return true;
++}
++
++struct TtsPack {
++    std::vector<TtsClip> clips;
++    std::vector<TtsWindow> windows;
++};
++
++// PS2_TTS_PACK=<pasta do pack>\n<sub>\n<indice>.wav: carrega as falas do bloco de legenda do filme.
++void load_tts_pack(TtsPack &out, int movie) {
++    const std::string dir = os::env("PS2_TTS_PACK");
++    if (dir.empty() || dir == "0") return;
++    const int sub = subs::block_for_movie(movie);
++    if (sub <= 0) return;
++    const subs::Block blk = subs::block(static_cast<std::uint32_t>(sub));
++    if (!blk.entries || blk.entry_count == 0) return;
++    std::vector<TtsClip> clips;
++    for (std::size_t i = 0; i < blk.entry_count; ++i) {
++        char rel[64];
++        std::snprintf(rel, sizeof(rel), "/%d/%zu.wav", sub, i);
++        TtsClip clip;
++        if (!load_tts_wav(dir + rel, clip.pcm)) continue;
++        const subs::Entry &e = blk.entries[i];
++        std::int64_t st = static_cast<std::int64_t>(e.start_frame) * 48000 / 30 - 2400;  // 0,05 s antes da legenda
++        if (st < 0) st = 0;
++        clip.start = static_cast<std::uint64_t>(st);
++        std::int64_t dend = static_cast<std::int64_t>(e.end_frame) * 48000 / 30 + 14400;  // +0,30 s depois da legenda
++        if (dend < 0) dend = 0;
++        clip.duck_end = static_cast<std::uint64_t>(dend);
++        const std::uint64_t cend = clip.start + clip.pcm.size();
++        if (clip.duck_end < cend) clip.duck_end = cend;
++        clips.push_back(std::move(clip));
++    }
++    if (clips.empty()) {
++        logf("tts: bloco %d sem WAV em \"%s\" (o filme segue com o audio original)", sub, dir.c_str());
++        return;
++    }
++    std::sort(clips.begin(), clips.end(), [](const TtsClip &a, const TtsClip &b) { return a.start < b.start; });
++    out.clips = std::move(clips);
++    out.windows.clear();
++    // A janela de atenuacao comeca um pouco antes da fala (o audio original costuma entrar antes de a
++    // legenda aparecer) e junta falas proximas (ate 3,5 s de pausa), para o ingles nao voltar ao volume
++    // normal no meio de uma sequencia de falas.
++    constexpr std::uint64_t kDuckLead = 28800;   // 0,6 s antes do inicio do TTS
++    constexpr std::uint64_t kDuckJoin = 168000;  // junta janelas com pausa de ate 3,5 s
++    for (const TtsClip &c : out.clips) {
++        const std::uint64_t dstart = c.start > kDuckLead ? c.start - kDuckLead : 0;
++        if (!out.windows.empty() && dstart <= out.windows.back().end + kDuckJoin) {
++            if (c.duck_end > out.windows.back().end) out.windows.back().end = c.duck_end;
++        } else {
++            out.windows.push_back(TtsWindow{dstart, c.duck_end});
++        }
++    }
++    logf("tts: bloco %d, %zu fala(s) de \"%s\" (%zu janela(s) de atenuacao)", sub, out.clips.size(), dir.c_str(),
++         out.windows.size());
++}
++
+ struct Pub {
+     std::mutex mu;
+     std::vector<std::uint32_t> rgba;
+@@ -1062,6 +1216,12 @@ void stop_player(const char *why) {
+         p.audio_total_bytes = 0;
+         p.audio_rate = 48000;
+         p.underruns = 0;
++        p.tts_clips.clear();
++        p.tts_windows.clear();
++        p.tts_next = 0;
++        p.tts_active = false;
++        p.tts_active_idx = 0;
++        p.tts_active_start = 0;
+     }
+     p.have_current = false;
+     p.cur_rgba.clear();
+@@ -1105,6 +1265,8 @@ std::int64_t film_open(std::uint32_t ctx, std::uint32_t path_ptr) {
+         return 0;
+     }
+     if (p.ring.size() != kRingCap) p.ring.resize(kRingCap);
++    TtsPack tts;
++    load_tts_pack(tts, movie);
+     {
+         std::lock_guard<std::mutex> lk(p.mu);
+         p.active = true;
+@@ -1132,6 +1294,12 @@ std::int64_t film_open(std::uint32_t ctx, std::uint32_t path_ptr) {
+         p.duration_samples = 0;
+         p.underruns = 0;
+         p.clock_samples = 0;
++        p.tts_clips = std::move(tts.clips);
++        p.tts_windows = std::move(tts.windows);
++        p.tts_next = 0;
++        p.tts_active = false;
++        p.tts_active_idx = 0;
++        p.tts_active_start = 0;
+     }
+     p.display_index = 0;
+     p.have_current = false;
+@@ -1368,12 +1536,23 @@ void audio_mix(std::int16_t *out, std::size_t frames) {
+     const bool before_end = !p.duration_known || p.clock_samples < p.duration_samples;
+     const std::size_t avail = (p.aud.size() - p.aud_head) / 2;
+     const std::size_t take = std::min(avail, frames);
++    const std::uint64_t pos0 = p.clock_samples;
+     if (take) {
+         if (before_end) {
+             const std::int16_t *src = p.aud.data() + p.aud_head;
+-            for (std::size_t i = 0; i < take * 2; ++i) {
+-                const int v = static_cast<int>(out[i]) + static_cast<int>(src[i]);
+-                out[i] = static_cast<std::int16_t>(std::clamp(v, -32768, 32767));
++            std::size_t w = 0;
++            while (w < p.tts_windows.size() && p.tts_windows[w].end <= pos0) ++w;
++            for (std::size_t i = 0; i < take; ++i) {
++                const std::uint64_t t = pos0 + i;
++                while (w < p.tts_windows.size() && p.tts_windows[w].end <= t) ++w;
++                const bool duck = w < p.tts_windows.size() && t >= p.tts_windows[w].start;
++                const int sl = src[2 * i], sr = src[2 * i + 1];
++                // Na janela de uma fala dublada o audio original cai para ~1/10 (-20 dB): a voz
++                // em ingles fica de fundo bem baixa e a musica acompanha, sem competir com o TTS.
++                const int gl = duck ? (sl * 26) / 256 : sl;
++                const int gr = duck ? (sr * 26) / 256 : sr;
++                out[2 * i] = static_cast<std::int16_t>(std::clamp(static_cast<int>(out[2 * i]) + gl, -32768, 32767));
++                out[2 * i + 1] = static_cast<std::int16_t>(std::clamp(static_cast<int>(out[2 * i + 1]) + gr, -32768, 32767));
+             }
+         }
+         // Depois do fim do audio, o PCM que ainda chega do worker e descartado (e nao somado a saida), para o
+@@ -1391,6 +1570,35 @@ void audio_mix(std::int16_t *out, std::size_t frames) {
+         if (p.underruns < 5) logf("audio: sem PCM no buffer (underrun #%u em %.3f s)", ++p.underruns, p.clock_samples / 48000.0);
+         else ++p.underruns;
+     }
++    // Dublagem: uma fala por vez, no mesmo relogio que agenda as legendas.
++    if (before_end && !p.tts_clips.empty()) {
++        for (std::size_t i = 0; i < frames; ++i) {
++            const std::uint64_t t = pos0 + i;
++            if (p.tts_active) {
++                const TtsClip &c = p.tts_clips[p.tts_active_idx];
++                const std::uint64_t off = t - p.tts_active_start;
++                if (off >= c.pcm.size()) {
++                    p.tts_active = false;
++                } else {
++                    const int s = static_cast<int>(c.pcm[static_cast<std::size_t>(off)]);
++                    out[2 * i] = static_cast<std::int16_t>(std::clamp(static_cast<int>(out[2 * i]) + s, -32768, 32767));
++                    out[2 * i + 1] = static_cast<std::int16_t>(std::clamp(static_cast<int>(out[2 * i + 1]) + s, -32768, 32767));
++                }
++            }
++            while (!p.tts_active && p.tts_next < p.tts_clips.size() && p.tts_clips[p.tts_next].start <= t) {
++                const std::size_t idx = p.tts_next++;
++                const TtsClip &c = p.tts_clips[idx];
++                if (t >= c.start + c.pcm.size()) continue;
++                p.tts_active = true;
++                p.tts_active_idx = idx;
++                p.tts_active_start = c.start;
++                const std::size_t off = static_cast<std::size_t>(t - c.start);
++                const int s = static_cast<int>(c.pcm[off]);
++                out[2 * i] = static_cast<std::int16_t>(std::clamp(static_cast<int>(out[2 * i]) + s, -32768, 32767));
++                out[2 * i + 1] = static_cast<std::int16_t>(std::clamp(static_cast<int>(out[2 * i + 1]) + s, -32768, 32767));
++            }
++        }
++    }
+     if (before_end) p.clock_samples += frames;
+ }
+ 

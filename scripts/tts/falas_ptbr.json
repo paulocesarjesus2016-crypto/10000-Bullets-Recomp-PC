@@ -1,0 +1,1707 @@
+{
+ "version": 1,
+ "note": "Falas pt-BR das legendas dos filmes (start/end em quadros de 30 fps; ordem = indice da entrada no bloco = nome do WAV no pack TTS).",
+ "subs": {
+  "1": [
+   {
+    "start": 10,
+    "end": 105,
+    "text": "Minha primeira lembrança foi de sangue jorrando..."
+   },
+   {
+    "start": 125,
+    "end": 205,
+    "text": "Meus primeiros pensamentos foram de vingança."
+   },
+   {
+    "start": 280,
+    "end": 341,
+    "text": "Foi assim que tudo começou."
+   },
+   {
+    "start": 375,
+    "end": 465,
+    "text": "Provavelmente vai terminar do mesmo jeito."
+   }
+  ],
+  "2": [
+   {
+    "start": 25,
+    "end": 65,
+    "text": "Pronto, Crow?"
+   },
+   {
+    "start": 137,
+    "end": 160,
+    "text": "Sim."
+   },
+   {
+    "start": 204,
+    "end": 296,
+    "text": "Você vai adorar o novo equipamento que recebemos."
+   },
+   {
+    "start": 301,
+    "end": 373,
+    "text": "Podemos projetar hologramas em 3D!"
+   },
+   {
+    "start": 378,
+    "end": 424,
+    "text": "Estamos usando projeção retiniana…"
+   },
+   {
+    "start": 429,
+    "end": 527,
+    "text": "Tecnologia de ponta, quase ficção científica!"
+   },
+   {
+    "start": 532,
+    "end": 605,
+    "text": "Cara, é como aquele filme que eu vi."
+   },
+   {
+    "start": 627,
+    "end": 687,
+    "text": "Começa logo isso."
+   },
+   {
+    "start": 722,
+    "end": 761,
+    "text": "Tá."
+   }
+  ],
+  "3": [
+   {
+    "start": 28,
+    "end": 105,
+    "text": "Está quieto demais. Não gostei."
+   },
+   {
+    "start": 118,
+    "end": 230,
+    "text": "Desta vez é mais que um simples contrato de assassinato. Tá, como sempre…"
+   },
+   {
+    "start": 249,
+    "end": 401,
+    "text": "Eu vou na frente, você cobre minhas costas... se a gente sair vivo."
+   },
+   {
+    "start": 441,
+    "end": 509,
+    "text": "Duas Jameson's, eu pago."
+   }
+  ],
+  "4": [
+   {
+    "start": 95,
+    "end": 162,
+    "text": "Meu nome é Keats Eichmann."
+   },
+   {
+    "start": 165,
+    "end": 243,
+    "text": "Você é o Crow, da família Tonio."
+   },
+   {
+    "start": 259,
+    "end": 314,
+    "text": "Ou devo chamar você de 'Corvo Sangrento'?"
+   },
+   {
+    "start": 319,
+    "end": 382,
+    "text": "Não lembro de já ter ficado tão famoso."
+   },
+   {
+    "start": 387,
+    "end": 460,
+    "text": "Não vai ficar famoso me matando."
+   },
+   {
+    "start": 489,
+    "end": 612,
+    "text": "Não me interessa a fama. O que eu quero é a sua vida."
+   },
+   {
+    "start": 617,
+    "end": 690,
+    "text": "Por quê? O que eu tenho de tão especial?"
+   },
+   {
+    "start": 751,
+    "end": 837,
+    "text": "Esse é o destino da nossa espécie, Crow."
+   }
+  ],
+  "5": [
+   {
+    "start": 93,
+    "end": 173,
+    "text": "Certo, acho que chegou a hora de você morrer."
+   },
+   {
+    "start": 217,
+    "end": 242,
+    "text": "Droga."
+   },
+   {
+    "start": 412,
+    "end": 482,
+    "text": "O que foi isso? Alguém que você conhece?"
+   },
+   {
+    "start": 490,
+    "end": 557,
+    "text": "Não, mas ele parecia me conhecer."
+   }
+  ],
+  "6": [
+   {
+    "start": 97,
+    "end": 163,
+    "text": "Nosso confronto final vai ser aqui?"
+   },
+   {
+    "start": 187,
+    "end": 238,
+    "text": "Decepcionado, Crow?"
+   },
+   {
+    "start": 247,
+    "end": 410,
+    "text": "Talvez eu esperasse demais de um covarde… de terno barato de gângster."
+   },
+   {
+    "start": 482,
+    "end": 567,
+    "text": "Prefiro me considerar um realista."
+   }
+  ],
+  "7": [
+   {
+    "start": 174,
+    "end": 253,
+    "text": "Última chance. Alguém te contratou?"
+   },
+   {
+    "start": 267,
+    "end": 330,
+    "text": "Não vou te contar."
+   },
+   {
+    "start": 339,
+    "end": 430,
+    "text": "Nem se eu der um tiro bem entre os seus olhos?"
+   },
+   {
+    "start": 437,
+    "end": 505,
+    "text": "Como realista, você sabe o que vai acontecer."
+   },
+   {
+    "start": 523,
+    "end": 719,
+    "text": "Sim, eu sei. Mas não sou covarde. Muito bem, vou te contar uma coisa."
+   },
+   {
+    "start": 725,
+    "end": 760,
+    "text": "Começa a falar."
+   },
+   {
+    "start": 775,
+    "end": 889,
+    "text": "Esse sangue que corre nas suas veias é o que te dá os poderes."
+   },
+   {
+    "start": 894,
+    "end": 963,
+    "text": "Outros o têm e conseguem senti-lo em você."
+   },
+   {
+    "start": 968,
+    "end": 1092,
+    "text": "Você vai matar até o dia da sua morte… Pode fazer."
+   },
+   {
+    "start": 1120,
+    "end": 1152,
+    "text": "Adeus."
+   }
+  ],
+  "8": [
+   {
+    "start": 124,
+    "end": 163,
+    "text": "Que diabo é isso?"
+   },
+   {
+    "start": 176,
+    "end": 347,
+    "text": "Oi, estranho. Meu nome é Joe, mas pode me chamar de Relâmpago."
+   },
+   {
+    "start": 426,
+    "end": 480,
+    "text": "Tá olhando o quê?"
+   },
+   {
+    "start": 489,
+    "end": 584,
+    "text": "Te matar vai ser mais fácil do que eu..."
+   },
+   {
+    "start": 599,
+    "end": 647,
+    "text": "Ha, lento demais."
+   },
+   {
+    "start": 653,
+    "end": 778,
+    "text": "Você é mesmo um Pistoleiro, amigo? Eu esperava um desafio."
+   },
+   {
+    "start": 787,
+    "end": 861,
+    "text": "Quem te contratou? A família Rodrigo?"
+   },
+   {
+    "start": 882,
+    "end": 1041,
+    "text": "Hahaha. Você acha que eu teria como me sustentar trabalhando para eles?"
+   },
+   {
+    "start": 1046,
+    "end": 1167,
+    "text": "Você nem merece meu tempo. E olha que eu sou bem rápido."
+   },
+   {
+    "start": 1176,
+    "end": 1267,
+    "text": "Ei, pessoal, matem esse otário."
+   }
+  ],
+  "9": [
+   {
+    "start": 14,
+    "end": 70,
+    "text": "O que foi tudo aquilo?"
+   }
+  ],
+  "10": [
+   {
+    "start": 41,
+    "end": 126,
+    "text": "Finalmente descobri quem te contratou para me matar."
+   },
+   {
+    "start": 156,
+    "end": 293,
+    "text": "Bem, isso já não importa muito agora, importa?"
+   },
+   {
+    "start": 297,
+    "end": 390,
+    "text": "Depois que você morrer, vou ficar com o seu sangue."
+   }
+  ],
+  "11": [
+   {
+    "start": 12,
+    "end": 157,
+    "text": "Não… o Relâmpago Joe não vai cair como um otário."
+   },
+   {
+    "start": 202,
+    "end": 317,
+    "text": "Hora de usar o meu melhor truque. Olha isso!"
+   },
+   {
+    "start": 429,
+    "end": 464,
+    "text": "Peguei!"
+   },
+   {
+    "start": 774,
+    "end": 814,
+    "text": "Crow…"
+   },
+   {
+    "start": 833,
+    "end": 915,
+    "text": "É… tenho uma coisa para te contar."
+   },
+   {
+    "start": 929,
+    "end": 967,
+    "text": "Eu também…"
+   }
+  ],
+  "12": [
+   {
+    "start": 94,
+    "end": 234,
+    "text": "Crow, não faça isso. Você não consegue cuidar disso sozinho."
+   },
+   {
+    "start": 264,
+    "end": 318,
+    "text": "Você não devia ter me seguido."
+   },
+   {
+    "start": 332,
+    "end": 420,
+    "text": "O Papai Tonio provavelmente já sabe de nós."
+   },
+   {
+    "start": 451,
+    "end": 576,
+    "text": "Não posso te envolver nisso. Cadê o Judas?"
+   },
+   {
+    "start": 617,
+    "end": 690,
+    "text": "Ele está tentando tirar a gente do país."
+   },
+   {
+    "start": 695,
+    "end": 763,
+    "text": "Ótimo, você e o Judas deviam ir embora."
+   },
+   {
+    "start": 770,
+    "end": 849,
+    "text": "Crow, você não precisa ser um mártir."
+   },
+   {
+    "start": 854,
+    "end": 916,
+    "text": "Pense em tudo o que a gente passou."
+   },
+   {
+    "start": 922,
+    "end": 1012,
+    "text": "Nós três fomos como uma família nos últimos três anos."
+   },
+   {
+    "start": 1015,
+    "end": 1070,
+    "text": "Isso não significou nada para você?"
+   },
+   {
+    "start": 1124,
+    "end": 1222,
+    "text": "Vamos sair daqui. Juntos."
+   },
+   {
+    "start": 1235,
+    "end": 1289,
+    "text": "Droga, agora não."
+   },
+   {
+    "start": 1331,
+    "end": 1378,
+    "text": "Hein!?"
+   },
+   {
+    "start": 1429,
+    "end": 1517,
+    "text": "Isso vai ficar feio. Protejam-se!"
+   }
+  ],
+  "13": [
+   {
+    "start": 130,
+    "end": 259,
+    "text": "Não se engane, Crow. Agora você está mesmo morto."
+   },
+   {
+    "start": 268,
+    "end": 367,
+    "text": "Você sabia de mim o tempo todo. Por que me matar agora?"
+   },
+   {
+    "start": 403,
+    "end": 503,
+    "text": "Eu precisava de você. Era o melhor assassino que eu tinha."
+   },
+   {
+    "start": 506,
+    "end": 584,
+    "text": "Agora, você ficou poderoso demais."
+   },
+   {
+    "start": 595,
+    "end": 686,
+    "text": "Tenho que te eliminar antes que vire uma ameaça de verdade."
+   },
+   {
+    "start": 724,
+    "end": 771,
+    "text": "Você sabe demais, Crow."
+   },
+   {
+    "start": 778,
+    "end": 814,
+    "text": "Você está louco."
+   },
+   {
+    "start": 864,
+    "end": 930,
+    "text": "O poder subiu direto para a sua cabeça."
+   },
+   {
+    "start": 949,
+    "end": 990,
+    "text": "E o sangue?"
+   },
+   {
+    "start": 1001,
+    "end": 1100,
+    "text": "Isso mesmo. O poder."
+   },
+   {
+    "start": 1125,
+    "end": 1199,
+    "text": "Você não é o único com o dom."
+   },
+   {
+    "start": 1212,
+    "end": 1310,
+    "text": "Eu também tenho um pouco do sangue da sua mãe."
+   },
+   {
+    "start": 1337,
+    "end": 1432,
+    "text": "Saia dessa cadeira para eu te colocar num caixão."
+   },
+   {
+    "start": 1498,
+    "end": 1570,
+    "text": "Estou retomando a minha vida."
+   }
+  ],
+  "14": [
+   {
+    "start": 211,
+    "end": 381,
+    "text": "Desculpe, tinha que chegar a isso, mas preciso te matar."
+   },
+   {
+    "start": 544,
+    "end": 633,
+    "text": "Você não parece surpreso. Como descobriu?"
+   },
+   {
+    "start": 681,
+    "end": 835,
+    "text": "Papai Tonio. Ele vivia dizendo que havia um espião nas nossas fileiras."
+   },
+   {
+    "start": 951,
+    "end": 989,
+    "text": "Só isso?"
+   },
+   {
+    "start": 1035,
+    "end": 1126,
+    "text": "Nenhuma pessoa normal conseguiria ver o Relâmpago Joe se mover."
+   },
+   {
+    "start": 1208,
+    "end": 1276,
+    "text": "Eu não podia deixar você morrer ali, Crow."
+   },
+   {
+    "start": 1283,
+    "end": 1402,
+    "text": "Nunca fui mais feliz do que quando a Keiko era minha garota e você, meu amigo."
+   },
+   {
+    "start": 1407,
+    "end": 1498,
+    "text": "Houve momentos em que quase esqueci que eu era um Adormecido,"
+   },
+   {
+    "start": 1503,
+    "end": 1585,
+    "text": "e desejei que aqueles dias durassem para sempre."
+   },
+   {
+    "start": 1637,
+    "end": 1683,
+    "text": "Adormecido?"
+   },
+   {
+    "start": 1694,
+    "end": 1744,
+    "text": "Um traidor."
+   },
+   {
+    "start": 1749,
+    "end": 1844,
+    "text": "O homem que você conhece como Vittorio Lecantini não existe."
+   },
+   {
+    "start": 1876,
+    "end": 1995,
+    "text": "Meus superiores descobriram sobre o Papai Tonio… e sobre você também."
+   },
+   {
+    "start": 2062,
+    "end": 2122,
+    "text": "Você acha que consegue me matar?"
+   },
+   {
+    "start": 2264,
+    "end": 2400,
+    "text": "Sim, consigo. Sempre fui melhor que você."
+   }
+  ],
+  "15": [
+   {
+    "start": 82,
+    "end": 204,
+    "text": "Pare! Por… por que está fazendo isso?"
+   },
+   {
+    "start": 250,
+    "end": 372,
+    "text": "Judas… me responda… Judas!"
+   },
+   {
+    "start": 1003,
+    "end": 1080,
+    "text": "Não lembro como sobrevivi."
+   },
+   {
+    "start": 1117,
+    "end": 1240,
+    "text": "Só lembro de rastejar pelo beco, sangrando."
+   },
+   {
+    "start": 1317,
+    "end": 1440,
+    "text": "Para fugir do Sindicato, corri para a Inglaterra."
+   },
+   {
+    "start": 1459,
+    "end": 1613,
+    "text": "Li sobre a morte da Keiko num jornal, num hotel barato."
+   },
+   {
+    "start": 1657,
+    "end": 1873,
+    "text": "Era só uma matéria comum sobre como uma vítima inocente foi pega no fogo cruzado entre gangues rivais."
+   },
+   {
+    "start": 1909,
+    "end": 2040,
+    "text": "Não havia mais nada sobre isso no jornal no dia seguinte."
+   }
+  ],
+  "16": [
+   {
+    "start": 23,
+    "end": 37,
+    "text": "Sim..."
+   },
+   {
+    "start": 121,
+    "end": 148,
+    "text": "Você está bem?"
+   },
+   {
+    "start": 179,
+    "end": 226,
+    "text": "Sim, tô bem. Acho."
+   },
+   {
+    "start": 242,
+    "end": 299,
+    "text": "Foi muito difícil reunir provas,"
+   },
+   {
+    "start": 305,
+    "end": 364,
+    "text": "com todo aquele tiroteio lá dentro."
+   },
+   {
+    "start": 368,
+    "end": 442,
+    "text": "Não se preocupe, o Mizuguchi já cuidou disso."
+   },
+   {
+    "start": 446,
+    "end": 489,
+    "text": "Hein? O que você quer dizer?"
+   },
+   {
+    "start": 505,
+    "end": 626,
+    "text": "Aaaah!!! Aquilo foi um teste! Então eu tô dentro, né?!"
+   },
+   {
+    "start": 665,
+    "end": 795,
+    "text": "Certo, agora eu posso ir nas missões e tudo mais, né? Né?"
+   }
+  ],
+  "17": [
+   {
+    "start": 275,
+    "end": 398,
+    "text": "O que… o que é isso? Não tem ninguém aqui…"
+   },
+   {
+    "start": 402,
+    "end": 455,
+    "text": "É porque é uma armadilha."
+   },
+   {
+    "start": 464,
+    "end": 570,
+    "text": "Como você está certa. E você caiu direto nela."
+   },
+   {
+    "start": 635,
+    "end": 750,
+    "text": "Prazer em conhecê-lo. Pode me chamar de Shirasagi. hmmhmmhmm"
+   },
+   {
+    "start": 758,
+    "end": 843,
+    "text": "Você é bom de tiro, mas não é muito esperto."
+   },
+   {
+    "start": 925,
+    "end": 1020,
+    "text": "Calma, não vou te matar."
+   },
+   {
+    "start": 1169,
+    "end": 1243,
+    "text": "O John vai te matar."
+   },
+   {
+    "start": 1253,
+    "end": 1340,
+    "text": "A ponte. Esteja lá."
+   }
+  ],
+  "18": [
+   {
+    "start": 1,
+    "end": 85,
+    "text": "Hã… Urgh………"
+   },
+   {
+    "start": 154,
+    "end": 254,
+    "text": "Preciso admitir, foi bem impressionante."
+   },
+   {
+    "start": 258,
+    "end": 418,
+    "text": "Desculpe… por favor… me dê mais uma chance."
+   },
+   {
+    "start": 736,
+    "end": 900,
+    "text": "Estou começando a gostar de você. E do seu sangue… cheira tão bem."
+   },
+   {
+    "start": 960,
+    "end": 1066,
+    "text": "Mas vamos cuidar disso na próxima vez que nos encontrarmos, sim?"
+   },
+   {
+    "start": 1079,
+    "end": 1170,
+    "text": "Podemos nos encontrar num lugar mais íntimo."
+   },
+   {
+    "start": 1205,
+    "end": 1259,
+    "text": "Eu devia te matar agora."
+   },
+   {
+    "start": 1267,
+    "end": 1360,
+    "text": "Nós dois sabemos que o seu senso deturpado de justiça"
+   },
+   {
+    "start": 1365,
+    "end": 1432,
+    "text": "não vai deixar você atirar nas costas de uma mulher."
+   }
+  ],
+  "19": [
+   {
+    "start": 125,
+    "end": 245,
+    "text": "Certo, está tudo pronto. Vamos ver do que essa coisa é capaz."
+   },
+   {
+    "start": 275,
+    "end": 405,
+    "text": "Ok, Dragão, este é um Sistema Linear em Tempo Real."
+   },
+   {
+    "start": 412,
+    "end": 487,
+    "text": "Posso modificar qualquer coisa."
+   },
+   {
+    "start": 493,
+    "end": 597,
+    "text": "A IA, as táticas de combate, a armadura deles…"
+   },
+   {
+    "start": 602,
+    "end": 653,
+    "text": "Então quantos você quer?"
+   },
+   {
+    "start": 659,
+    "end": 725,
+    "text": "Me dá um trem cheio deles."
+   }
+  ],
+  "20": [
+   {
+    "start": 92,
+    "end": 205,
+    "text": "É isso. Tem um exército esperando por nós lá dentro."
+   },
+   {
+    "start": 235,
+    "end": 309,
+    "text": "Talvez a gente devesse voltar depois."
+   },
+   {
+    "start": 313,
+    "end": 360,
+    "text": "Bobagem."
+   },
+   {
+    "start": 391,
+    "end": 505,
+    "text": "O Tao do Dragão tem uma metodologia para esse tipo de situação."
+   },
+   {
+    "start": 520,
+    "end": 591,
+    "text": "Ah! Você quer dizer entrar de fininho?"
+   },
+   {
+    "start": 648,
+    "end": 685,
+    "text": "Matar todo mundo."
+   },
+   {
+    "start": 700,
+    "end": 780,
+    "text": "Dragão, ei, você precisa de uma arma!"
+   },
+   {
+    "start": 798,
+    "end": 835,
+    "text": "Deixa ele ir."
+   },
+   {
+    "start": 861,
+    "end": 925,
+    "text": "Crow!"
+   },
+   {
+    "start": 931,
+    "end": 1033,
+    "text": "Sou o único deste grupo que não é completamente louco?!"
+   },
+   {
+    "start": 1095,
+    "end": 1175,
+    "text": "Tenho que parar o Dragão antes que ele se mate."
+   }
+  ],
+  "21": [
+   {
+    "start": 83,
+    "end": 145,
+    "text": "Aaaah…"
+   },
+   {
+    "start": 212,
+    "end": 293,
+    "text": "É… é isso que você ganha..."
+   },
+   {
+    "start": 381,
+    "end": 450,
+    "text": "Quando cruza o caminho de um Dragão!"
+   },
+   {
+    "start": 680,
+    "end": 745,
+    "text": "Isso foi muito esperto."
+   },
+   {
+    "start": 749,
+    "end": 842,
+    "text": "Você já pensou por um segundo que, se matasse todos eles,"
+   },
+   {
+    "start": 848,
+    "end": 905,
+    "text": "não sobraria ninguém para interrogar?"
+   },
+   {
+    "start": 994,
+    "end": 1071,
+    "text": "Hã, não."
+   }
+  ],
+  "22": [
+   {
+    "start": 163,
+    "end": 231,
+    "text": "Bem-vindo, Crow."
+   },
+   {
+    "start": 243,
+    "end": 335,
+    "text": "Esta noite, vou me banquete com o seu sangue."
+   },
+   {
+    "start": 340,
+    "end": 426,
+    "text": "E os seus poderes serão meus."
+   },
+   {
+    "start": 463,
+    "end": 517,
+    "text": "Escuta aqui, seu maluco!"
+   },
+   {
+    "start": 523,
+    "end": 581,
+    "text": "Qual é a sua com o sangue, afinal?"
+   },
+   {
+    "start": 585,
+    "end": 632,
+    "text": "Por que você é tão obcecado por ele?"
+   },
+   {
+    "start": 637,
+    "end": 748,
+    "text": "Colete o sangue dos Pistoleiros e você coletará o poder deles."
+   },
+   {
+    "start": 753,
+    "end": 849,
+    "text": "Com o tempo, terá poderes que rivalizam com os de um deus."
+   },
+   {
+    "start": 854,
+    "end": 943,
+    "text": "É isso que nos leva a matar e continuar matando."
+   },
+   {
+    "start": 948,
+    "end": 1047,
+    "text": "Você matou meu pai por causa das suas fantasias delirantes!?"
+   },
+   {
+    "start": 1062,
+    "end": 1127,
+    "text": "Vou te matar por isso!"
+   },
+   {
+    "start": 1133,
+    "end": 1288,
+    "text": "Bem, eu não sabia que os poderes do seu pai passariam para você."
+   },
+   {
+    "start": 1293,
+    "end": 1393,
+    "text": "Também vou ficar com o seu sangue."
+   },
+   {
+    "start": 1410,
+    "end": 1487,
+    "text": "Eu pego você primeiro."
+   }
+  ],
+  "23": [
+   {
+    "start": 53,
+    "end": 181,
+    "text": "Não… não pode ser… estou morrendo…"
+   },
+   {
+    "start": 185,
+    "end": 270,
+    "text": "Você fica bem mais humilde quando está caído no chão sangrando."
+   },
+   {
+    "start": 274,
+    "end": 352,
+    "text": "É uma melhora, mas você ainda precisa morrer."
+   },
+   {
+    "start": 356,
+    "end": 442,
+    "text": "Não, por favor, não…"
+   },
+   {
+    "start": 706,
+    "end": 785,
+    "text": "Faz tempo, Crow."
+   },
+   {
+    "start": 796,
+    "end": 846,
+    "text": "Judas!"
+   },
+   {
+    "start": 893,
+    "end": 1017,
+    "text": "Achei que fosse só mais um assassinato de rotina."
+   },
+   {
+    "start": 1023,
+    "end": 1169,
+    "text": "Achar uma garota, dar um tiro na cabeça dela… Mas nunca esperei te encontrar aqui."
+   },
+   {
+    "start": 1173,
+    "end": 1276,
+    "text": "Parece que as coisas estão ficando interessantes."
+   },
+   {
+    "start": 1380,
+    "end": 1495,
+    "text": "Parece que tem um Pistoleiro a menos para se preocupar."
+   },
+   {
+    "start": 1500,
+    "end": 1576,
+    "text": "Até mais, Crow."
+   },
+   {
+    "start": 1722,
+    "end": 1795,
+    "text": "Espera! Judas!"
+   }
+  ],
+  "24": [
+   {
+    "start": 83,
+    "end": 177,
+    "text": "Crow, espera… Aquele era o Judas, né?"
+   },
+   {
+    "start": 191,
+    "end": 247,
+    "text": "O Pistoleiro que quase te matou…"
+   },
+   {
+    "start": 345,
+    "end": 412,
+    "text": "Olha, vamos sair daqui."
+   },
+   {
+    "start": 426,
+    "end": 525,
+    "text": "Toda essa história de Pistoleiros se matando…"
+   },
+   {
+    "start": 711,
+    "end": 790,
+    "text": "Esta é a única vida que posso viver agora."
+   },
+   {
+    "start": 825,
+    "end": 891,
+    "text": "Não se preocupe, vou pensar em alguma coisa."
+   },
+   {
+    "start": 979,
+    "end": 1062,
+    "text": "Quando nos conhecemos, na esquina,"
+   },
+   {
+    "start": 1066,
+    "end": 1122,
+    "text": "você foi o único disposto a ajudar…"
+   },
+   {
+    "start": 1145,
+    "end": 1189,
+    "text": "desde então..."
+   },
+   {
+    "start": 1192,
+    "end": 1279,
+    "text": "Esperei poder te ajudar também algum dia."
+   },
+   {
+    "start": 1284,
+    "end": 1359,
+    "text": "Então, por favor…"
+   },
+   {
+    "start": 1363,
+    "end": 1403,
+    "text": "Ninguém pode me ajudar."
+   },
+   {
+    "start": 1405,
+    "end": 1417,
+    "text": "Hã…"
+   },
+   {
+    "start": 1498,
+    "end": 1537,
+    "text": "Isso mesmo."
+   },
+   {
+    "start": 1545,
+    "end": 1689,
+    "text": "Você pode tentar fugir, mas um dos nossos sempre vai te encontrar."
+   },
+   {
+    "start": 1696,
+    "end": 1787,
+    "text": "Matar está no sangue que corre nas nossas veias."
+   },
+   {
+    "start": 1795,
+    "end": 1885,
+    "text": "A morte é a única saída para nós."
+   },
+   {
+    "start": 1961,
+    "end": 2085,
+    "text": "Faz 5 anos. Você está diferente."
+   },
+   {
+    "start": 2108,
+    "end": 2210,
+    "text": "5 anos. Você não mudou nada."
+   },
+   {
+    "start": 2290,
+    "end": 2414,
+    "text": "Nesses últimos 5 anos, houve uma coisa que nunca consegui entender."
+   },
+   {
+    "start": 2425,
+    "end": 2530,
+    "text": "Como você pôde matar a Keiko? Ela te amava."
+   },
+   {
+    "start": 2585,
+    "end": 2732,
+    "text": "Keiko… Keiko... Ha ha ha ha ha ha ha!"
+   },
+   {
+    "start": 2741,
+    "end": 2856,
+    "text": "Nem o amor resiste ao poder absoluto."
+   },
+   {
+    "start": 2859,
+    "end": 2936,
+    "text": "Tudo o que eu queria naquele dia era o seu sangue."
+   },
+   {
+    "start": 2939,
+    "end": 3024,
+    "text": "Ela nunca devia ter se metido no caminho."
+   },
+   {
+    "start": 3120,
+    "end": 3155,
+    "text": "Nunca…"
+   },
+   {
+    "start": 3210,
+    "end": 3255,
+    "text": "Eu vou te matar."
+   },
+   {
+    "start": 3327,
+    "end": 3435,
+    "text": "É, você foi muito bem na primeira vez que lutamos."
+   }
+  ],
+  "25": [
+   {
+    "start": 173,
+    "end": 215,
+    "text": "Vamos jogar."
+   }
+  ],
+  "26": [
+   {
+    "start": 111,
+    "end": 175,
+    "text": "Mizuguchi, cadê você?"
+   }
+  ],
+  "27": [
+   {
+    "start": 43,
+    "end": 100,
+    "text": "Talvez ele já tenha ido embora."
+   },
+   {
+    "start": 189,
+    "end": 230,
+    "text": "Olha!"
+   },
+   {
+    "start": 423,
+    "end": 477,
+    "text": "Me desculpe..."
+   },
+   {
+    "start": 486,
+    "end": 580,
+    "text": "Tentei ter certeza de que não estava sendo seguido..."
+   },
+   {
+    "start": 595,
+    "end": 709,
+    "text": "Afinal… sou só uma pessoa comum…"
+   },
+   {
+    "start": 757,
+    "end": 858,
+    "text": "Mizuguchi, você está muito ferido..."
+   },
+   {
+    "start": 956,
+    "end": 1066,
+    "text": "Crow… cuidei de tudo."
+   },
+   {
+    "start": 1072,
+    "end": 1205,
+    "text": "Passaporte falso, passagem de avião, estão num armário."
+   },
+   {
+    "start": 1258,
+    "end": 1324,
+    "text": "A chave está bem…"
+   },
+   {
+    "start": 1329,
+    "end": 1424,
+    "text": "Também arrumei um esconderijo para você,"
+   },
+   {
+    "start": 1509,
+    "end": 1640,
+    "text": "a 20 quilômetros a oeste de Coventry."
+   },
+   {
+    "start": 1702,
+    "end": 1804,
+    "text": "Dizem que é um lugar bem bonito…"
+   },
+   {
+    "start": 1808,
+    "end": 1893,
+    "text": "Ei… poupe as forças…"
+   },
+   {
+    "start": 1971,
+    "end": 2033,
+    "text": "É tarde demais para mim."
+   },
+   {
+    "start": 2059,
+    "end": 2142,
+    "text": "Crow, o cara que fez isso deixou uma mensagem."
+   },
+   {
+    "start": 2146,
+    "end": 2295,
+    "text": "Ele disse que você saberia onde encontrá-lo e que estaria esperando."
+   },
+   {
+    "start": 2314,
+    "end": 2502,
+    "text": "Desculpe, mas só posso te contar isso."
+   },
+   {
+    "start": 2608,
+    "end": 2730,
+    "text": "Obrigado, Mizuguchi… Obrigado por tudo…"
+   },
+   {
+    "start": 2809,
+    "end": 2916,
+    "text": "Queria… poder ir com você…"
+   }
+  ],
+  "28": [
+   {
+    "start": 27,
+    "end": 138,
+    "text": "Desculpe… mas ninguém vai a lugar nenhum."
+   },
+   {
+    "start": 160,
+    "end": 265,
+    "text": "Judas e Crow têm motivos de sobra para se matar..."
+   },
+   {
+    "start": 302,
+    "end": 383,
+    "text": "Mas vocês são só pontas soltas."
+   },
+   {
+    "start": 438,
+    "end": 545,
+    "text": "Sai fora. Não temos motivo para lutar."
+   },
+   {
+    "start": 562,
+    "end": 646,
+    "text": "O Crow nem está aqui, então qual é o seu problema?"
+   },
+   {
+    "start": 650,
+    "end": 712,
+    "text": "heh heh…"
+   },
+   {
+    "start": 720,
+    "end": 769,
+    "text": "O que tem tanta graça?"
+   },
+   {
+    "start": 783,
+    "end": 906,
+    "text": "Parece que estamos em lados opostos de uma vingança brutal."
+   },
+   {
+    "start": 902,
+    "end": 980,
+    "text": "Isso já é motivo suficiente para eu te matar."
+   }
+  ],
+  "29": [
+   {
+    "start": 27,
+    "end": 138,
+    "text": "Desculpe… mas ninguém vai a lugar nenhum."
+   },
+   {
+    "start": 160,
+    "end": 262,
+    "text": "Judas e Crow têm motivos de sobra para se matar..."
+   },
+   {
+    "start": 302,
+    "end": 379,
+    "text": "Mas vocês são só pontas soltas."
+   },
+   {
+    "start": 438,
+    "end": 543,
+    "text": "Sai fora. Não temos motivo para lutar."
+   },
+   {
+    "start": 562,
+    "end": 646,
+    "text": "O Crow nem está aqui, então qual é o seu problema?"
+   },
+   {
+    "start": 650,
+    "end": 710,
+    "text": "heh heh…"
+   },
+   {
+    "start": 720,
+    "end": 772,
+    "text": "O que tem tanta graça?"
+   },
+   {
+    "start": 783,
+    "end": 906,
+    "text": "Parece que estamos em lados opostos de uma vingança brutal."
+   },
+   {
+    "start": 902,
+    "end": 983,
+    "text": "Isso já é motivo suficiente para eu te matar."
+   }
+  ],
+  "30": [
+   {
+    "start": 114,
+    "end": 151,
+    "text": "Desculpe."
+   },
+   {
+    "start": 212,
+    "end": 291,
+    "text": "Mas você tem uns problemas bem sérios."
+   },
+   {
+    "start": 376,
+    "end": 417,
+    "text": "Acabe comigo."
+   },
+   {
+    "start": 439,
+    "end": 566,
+    "text": "E pegue o meu sangue. É assim que os Adormecidos fazem."
+   },
+   {
+    "start": 614,
+    "end": 727,
+    "text": "Não podemos fugir do que somos. Nosso sangue nos domina."
+   },
+   {
+    "start": 892,
+    "end": 1072,
+    "text": "Tolo… você sabe que eu vou atrás de você quando me recuperar."
+   },
+   {
+    "start": 1106,
+    "end": 1210,
+    "text": "Talvez. Mas isso é problema seu."
+   }
+  ],
+  "31": [
+   {
+    "start": 139,
+    "end": 220,
+    "text": "Desculpe… tenho uma promessa a cumprir."
+   },
+   {
+    "start": 234,
+    "end": 310,
+    "text": "Não posso deixar você encostar um dedo na dama."
+   },
+   {
+    "start": 366,
+    "end": 410,
+    "text": "Acabe comigo."
+   },
+   {
+    "start": 425,
+    "end": 556,
+    "text": "E pegue o meu sangue. É assim que os Adormecidos fazem."
+   },
+   {
+    "start": 577,
+    "end": 704,
+    "text": "Não podemos fugir do que somos. Nosso sangue nos domina."
+   },
+   {
+    "start": 722,
+    "end": 814,
+    "text": "Ah, não entendo nada disso."
+   },
+   {
+    "start": 818,
+    "end": 943,
+    "text": "Essa história de Pistoleiros lutando entre si, digo."
+   },
+   {
+    "start": 1006,
+    "end": 1049,
+    "text": "Você precisa admitir..."
+   },
+   {
+    "start": 1054,
+    "end": 1163,
+    "text": "É bem legal lutar por alguém que você realmente ama."
+   },
+   {
+    "start": 1232,
+    "end": 1283,
+    "text": "Há alguma honra nisso."
+   }
+  ],
+  "32": [
+   {
+    "start": 147,
+    "end": 204,
+    "text": "Por que você veio sozinho?"
+   },
+   {
+    "start": 207,
+    "end": 283,
+    "text": "Heh, ganância, eu acho."
+   },
+   {
+    "start": 303,
+    "end": 370,
+    "text": "Quer dizer que você não é um Adormecido?"
+   },
+   {
+    "start": 409,
+    "end": 576,
+    "text": "Segui o Judas por anos. Ele era obcecado por encontrar o Crow."
+   },
+   {
+    "start": 581,
+    "end": 715,
+    "text": "Era revoltante ouvir ele tagarelar o tempo todo."
+   },
+   {
+    "start": 803,
+    "end": 862,
+    "text": "O que você ganhava com isso?"
+   },
+   {
+    "start": 887,
+    "end": 1017,
+    "text": "Eu só queria o sangue e acabei ficando obcecado."
+   },
+   {
+    "start": 1020,
+    "end": 1075,
+    "text": "Eu queria poder."
+   },
+   {
+    "start": 1164,
+    "end": 1273,
+    "text": "Seu tolo. Por que não me mata?"
+   },
+   {
+    "start": 1305,
+    "end": 1380,
+    "text": "Eu só mato Adormecidos."
+   }
+  ],
+  "33": [
+   {
+    "start": 540,
+    "end": 588,
+    "text": "Então você veio."
+   },
+   {
+    "start": 770,
+    "end": 800,
+    "text": "É."
+   },
+   {
+    "start": 974,
+    "end": 1050,
+    "text": "Então, vamos nos matar?"
+   },
+   {
+    "start": 1114,
+    "end": 1148,
+    "text": "Vamos nessa."
+   }
+  ],
+  "34": [],
+  "35": [
+   {
+    "start": 334,
+    "end": 408,
+    "text": "Crow, antes que eu morra..."
+   },
+   {
+    "start": 411,
+    "end": 575,
+    "text": "…saiba que a Keiko… foi a única coisa... que eu realmente amei neste mundo."
+   }
+  ],
+  "36": [
+   {
+    "start": 54,
+    "end": 120,
+    "text": "Crow, antes que eu morra..."
+   },
+   {
+    "start": 130,
+    "end": 295,
+    "text": "…saiba que a Keiko… foi a única coisa... que eu realmente amei neste mundo."
+   }
+  ],
+  "37": [
+   {
+    "start": 61,
+    "end": 95,
+    "text": "Isso é…"
+   }
+  ],
+  "38": [
+   {
+    "start": 199,
+    "end": 242,
+    "text": "Foi ela que fez tudo isso?"
+   },
+   {
+    "start": 342,
+    "end": 460,
+    "text": "Ora, ora, se não é o famoso Corvo Sangrento..."
+   }
+  ],
+  "39": [
+   {
+    "start": 112,
+    "end": 159,
+    "text": "Você está bem?"
+   },
+   {
+    "start": 163,
+    "end": 316,
+    "text": "Não… eu vacilei. Havia mais de um alvo…"
+   },
+   {
+    "start": 472,
+    "end": 597,
+    "text": "Ora, ora, ora, parece que temos novos clientes."
+   },
+   {
+    "start": 626,
+    "end": 731,
+    "text": "Esse rosto… eu já vi esse rosto………"
+   },
+   {
+    "start": 736,
+    "end": 877,
+    "text": "Mas é claro, Corvo Sangrento, o homem no topo da minha lista de alvos."
+   },
+   {
+    "start": 881,
+    "end": 990,
+    "text": "Nada pessoal, mas vou ter que acabar com ele eu mesmo."
+   }
+  ],
+  "40": [
+   {
+    "start": 7440,
+    "end": 7560,
+    "text": "Passo os meus dias escondido no refúgio, no interior da Inglaterra."
+   },
+   {
+    "start": 7620,
+    "end": 7701,
+    "text": "O Mizuguchi tinha razão. É lindo."
+   },
+   {
+    "start": 7803,
+    "end": 7920,
+    "text": "Esta história pode ter acabado, mas a vida continua."
+   },
+   {
+    "start": 7953,
+    "end": 8064,
+    "text": "As palavras do Crow… ainda ecoam na minha mente."
+   },
+   {
+    "start": 8121,
+    "end": 8202,
+    "text": "\"Esta é a única vida que posso viver agora.\""
+   },
+   {
+    "start": 8274,
+    "end": 8376,
+    "text": "O caminho do Pistoleiro é caçar, lutar e morrer."
+   },
+   {
+    "start": 8397,
+    "end": 8454,
+    "text": "Sei que estão me procurando e que um dia vão me encontrar."
+   },
+   {
+    "start": 8481,
+    "end": 8568,
+    "text": "Até lá, vou viver cada dia como se fosse o último."
+   },
+   {
+    "start": 8712,
+    "end": 8817,
+    "text": "O céu está ficando mais escuro. Parece que vai chover logo."
+   },
+   {
+    "start": 8889,
+    "end": 9075,
+    "text": "Gosto da chuva. Gosto de pensar que ela pode lavar todo o Sangue dos Pistoleiros e o mundo pode voltar a ser como era."
+   },
+   {
+    "start": 9171,
+    "end": 9234,
+    "text": "Preciso ir... alguém está vindo."
+   },
+   {
+    "start": 9450,
+    "end": 9477,
+    "text": "Bem-vindo para casa, Crow."
+   }
+  ],
+  "41": [
+   {
+    "start": 7440,
+    "end": 7560,
+    "text": "Passo os meus dias escondido no refúgio, no interior da Inglaterra."
+   },
+   {
+    "start": 7620,
+    "end": 7701,
+    "text": "O Mizuguchi tinha razão. É lindo."
+   },
+   {
+    "start": 7803,
+    "end": 7920,
+    "text": "Esta história pode ter acabado, mas a vida continua."
+   },
+   {
+    "start": 7953,
+    "end": 8064,
+    "text": "As palavras do Crow… ainda ecoam na minha mente."
+   },
+   {
+    "start": 8121,
+    "end": 8202,
+    "text": "\"Esta é a única vida que posso viver agora.\""
+   },
+   {
+    "start": 8274,
+    "end": 8376,
+    "text": "O caminho do Pistoleiro é caçar, lutar e morrer."
+   },
+   {
+    "start": 8397,
+    "end": 8454,
+    "text": "Sei que estão me procurando e que um dia vão me encontrar."
+   },
+   {
+    "start": 8481,
+    "end": 8568,
+    "text": "Até lá, vou viver cada dia como se fosse o último."
+   },
+   {
+    "start": 8712,
+    "end": 8817,
+    "text": "O céu está ficando mais escuro. Parece que vai chover logo."
+   },
+   {
+    "start": 8889,
+    "end": 9075,
+    "text": "Gosto da chuva. Gosto de pensar que ela pode lavar todo o Sangue dos Pistoleiros e o mundo pode voltar a ser como era."
+   },
+   {
+    "start": 9171,
+    "end": 9234,
+    "text": "Preciso ir... alguém está vindo."
+   }
+  ]
+ }
+}

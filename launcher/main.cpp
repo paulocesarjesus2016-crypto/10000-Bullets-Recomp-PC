@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Cards de destino em HD 4x (1024×1024): arte própria de Club Orchidea, Mansão, Clube e Estande (Bucho/Butch) com rótulos pt-BR",
-        L"• Diálogos pt-BR corrigidos: patch BRDPATCH com os offsets certos do bloco inglês do FILE.BIN (setor 4129 da ISO)",
-        L"• Filmes .PSS: player nativo (FFmpeg LGPL), legendas pt-BR (41 blocos, 324 textos) e áudio SSbd corrigido",
-        L"• Launcher 0.8.3 · 72 texturas pt-BR no pack; Fases 2–5 e dublagem pt-BR ficam para as próximas versões",
+        L"• Dublagem pt-BR dos filmes por TTS local (voz Microsoft Daniel): 41 blocos, 324 falas; o pack fica em pack\\tts, gerado na sua máquina",
+        L"• Prólogo EV1_4/1_01 dublado: as 4 falas (0–16 s) em pt-BR e o áudio original atenuado enquanto a fala toca",
+        L"• Launcher 0.8.4 exporta PS2_TTS_PACK quando há WAVs em pack\\tts; sem o pack o filme segue com o áudio original",
+        L"• Filmes .PSS: player nativo (FFmpeg LGPL), legendas pt-BR (41 blocos, 324 textos) e áudio SSbd corrigido; Fases 2–5 ficam para as próximas versões",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

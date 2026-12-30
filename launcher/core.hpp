@@ -12,7 +12,7 @@
 
 namespace br {
 
-constexpr const wchar_t* kLauncherVersion = L"0.8.3";
+constexpr const wchar_t* kLauncherVersion = L"0.8.4";
 constexpr const wchar_t* kGameTitle = L"10.000 Bullets";
 constexpr const wchar_t* kBackendCommit = L"8e7b63b";
 constexpr const wchar_t* kExpectedSerial = L"SLES-53481";
@@ -112,6 +112,7 @@ struct Paths {
     std::wstring texpackDir;  // saves\texpack (packs de textura: tradução pt-BR + botões Xbox)
     std::wstring packPtbrDir; // root\pack\ptbr (tradução pt-BR das texturas, sempre aplicada)
     std::wstring packSourceDir; // root\pack\xbox (pack de botões Xbox, opcional; sem assets do jogo)
+    std::wstring packTtsDir;   // root\pack\tts (dublagem pt-BR local dos filmes; opcional, fora do zip)
     std::wstring musicIndexPath; // saves\music\index.txt
     std::wstring buildScript; // root\scripts\build-game.ps1
     std::wstring compilerExe; // backend\tools\portable\llvm-mingw\bin\clang++.exe

@@ -17,3 +17,6 @@
 
 # Referências baixadas durante o desenvolvimento
 /_ref/
+
+# Dublagem TTS local (gerada na máquina do usuário; fora do repositório e do zip)
+/pack/tts/
