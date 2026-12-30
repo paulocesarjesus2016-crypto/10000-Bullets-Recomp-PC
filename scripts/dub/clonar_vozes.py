@@ -52,7 +52,7 @@ ENGINE = "xtts-v2"
 XTTS_RATE = 24000
 XTTS_FILES = ["config.json", "vocab.json", "dvae.pth", "mel_stats.pth", "speakers_xtts.pth", "model.pth",
               "hash.md5", "LICENSE.txt", "README.md"]
-VERSION = "0.8.10"
+VERSION = "0.8.11"
 
 
 # --------------------------------------------------------------------------- ISO9660 + PSS

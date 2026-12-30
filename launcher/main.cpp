@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Dublagem in-game: o áudio original abaixa com rampa suave enquanto a voz pt-BR toca e volta sem estalo",
-        L"• 643 vozes in-game regravadas/compactadas: 4.579 s → 3.094 s, falas lentas e pausas longas do XTTS corrigidas",
-        L"• Filmes: 52 falas ajustadas para caber na legenda (0 sobreposição) e atuação do filme abaixa só durante cada fala",
-        L"• Runtime 0.8.10 (patch 0015 atualizado) e launcher 0.8.10; pacote de dublagem atualizado como asset extra",
+        L"• QA in-game corrigido: a similaridade agora compara com o texto falado (Senhor Corvo, Pistoleiro, Dragão), não com o exibido",
+        L"• 39 falas in-game regravadas com XTTS + ASR no WAV final: 643 WAVs, 0 fora do formato, pico 0,85 (16 com sim < 0,80; 4 < 0,60)",
+        L"• Filmes: 9 falas regravadas + 3 clipes recuperados sem WSOLA (Parece que as coisas... 0,50 → 1,00; Desculpe 0,00 → 1,00; Você está bem? 0,00 → 1,00)",
+        L"• Launcher 0.8.11 e pacote de dublagem atualizado; runtime e patches 0015 iguais à 0.8.10 (sem recompilar o runner)",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {
