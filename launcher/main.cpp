@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
+        L"• Cards de destino em HD 4x (1024×1024): arte própria de Club Orchidea, Mansão, Clube e Estande (Bucho/Butch) com rótulos pt-BR",
         L"• Diálogos pt-BR corrigidos: patch BRDPATCH com os offsets certos do bloco inglês do FILE.BIN (setor 4129 da ISO)",
         L"• Filmes .PSS: player nativo (FFmpeg LGPL), legendas pt-BR (41 blocos, 324 textos) e áudio SSbd corrigido",
-        L"• Tradução pt-BR completa, 8 mods, HUD de 3 dígitos, save/load rápido e Fase 0 (IPU PCSX2 + ciclos)",
-        L"• Launcher 0.8.2 · correção da tradução dos diálogos; Fases 2–5 e dublagem pt-BR ficam para as próximas versões",
+        L"• Launcher 0.8.3 · 72 texturas pt-BR no pack; Fases 2–5 e dublagem pt-BR ficam para as próximas versões",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

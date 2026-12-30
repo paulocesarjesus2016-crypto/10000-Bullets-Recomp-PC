@@ -611,126 +611,95 @@ def make_credits(out_dir):
 
 
 # ---------------------------------------------------------------------------
-# destinos do hub: arte propria + rotulos (256x256)
+# destinos do hub: arte HD propria (864x532) + painel branco + mascaras de texto
 # ---------------------------------------------------------------------------
-def draw_range_photo(w=216, h=132):
-    """Arte propria: estande de tiro subterraneo (perspectiva, alvos, luzes)."""
-    im = Image.new('RGB', (w, h), (18, 20, 26))
-    d = ImageDraw.Draw(im)
-    # parede de fundo e teto
-    d.rectangle([0, 0, w, 40], fill=(16, 18, 24))
-    d.rectangle([0, 40, w, 86], fill=(50, 56, 66))
-    d.rectangle([0, 86, w, h], fill=(34, 36, 42))
-    # faixas/stripes do teto
-    for i in range(6):
-        x = 12 + i * 38
-        d.rectangle([x, 6, x + 22, 12], fill=(150, 158, 170))
-        d.rectangle([x + 4, 12, x + 18, 16], fill=(96, 104, 118))
-    # corredores (perspectiva para o centro)
-    cx, cy = w // 2, 62
-    for k in range(-3, 4):
-        xb = cx + k * 36
-        d.line([(xb, h), (cx + k * 12, cy + 24)], fill=(22, 24, 30), width=3)
-    d.line([(0, 90), (w, 90)], fill=(70, 76, 88), width=2)
-    # alvos (silhuetas escuras) ao fundo
-    for k in range(-2, 3):
-        tx = cx + k * 38 - 6
-        ty = 52 + abs(k) * 2
-        d.rectangle([tx, ty, tx + 12, ty + 26], fill=(14, 15, 18))
-        d.ellipse([tx + 2, ty - 8, tx + 10, ty], fill=(14, 15, 18))
-        d.rectangle([tx - 2, ty + 26, tx + 14, ty + 30], fill=(8, 8, 10))
-    # linha de tiro (mesa) em primeiro plano
-    d.polygon([(0, 100), (w, 100), (w, h), (0, h)], fill=(28, 30, 34))
-    d.polygon([(60, 100), (156, 100), (190, h), (26, h)], fill=(44, 46, 52))
-    d.line([(60, 100), (156, 100)], fill=(120, 124, 132), width=2)
-    # luzes de teto refletidas
-    for i in range(5):
-        x = 22 + i * 44
-        d.ellipse([x - 3, 20, x + 3, 26], fill=(240, 226, 180))
-        d.rectangle([x - 1, 26, x + 1, 42], fill=(120, 112, 86))
-    # granulado/vinheta
-    px = np.array(im).astype(np.int16)
-    yy, xx = np.mgrid[0:h, 0:w]
-    v = 1.0 - 0.45 * (((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2)
-    px = np.clip(px * v[..., None], 0, 255).astype(np.uint8)
-    return Image.fromarray(px, 'RGB')
+CARD_SRC = os.path.join(ROOT, 'scripts', 'art', 'cards')
+CARD_BG = (14, 13, 22, 0)
+
+# geometria original dos cards (256x256); a arte final tem 4x (1024x1024)
+CARD_PHOTO_BOX = (17, 15, 233, 148)   # 216x133 -> 864x532 em (68,60)
+CARD_PANELS = {
+    'cluborch': [(16, 176, 239, 208)],                                       # 223x32
+    'range': [(20, 168, 219, 177), (17, 177, 241, 239), (17, 239, 240, 240)],  # faixa + corpo + ultima linha
+    'mansion': [(15, 176, 239, 239)],                                        # 224x63
+    'club': [(16, 176, 241, 239)],                                           # 225x63
+}
+# (texto, x no card 256, centro y no card 256, largura maxima em px do card 1024)
+CARD_TEXT = {
+    'cluborch': [('Club Orchidea', 29, 192, 516)],
+    'range': [('Estande de Tiro', 29, 183, 636), ('Subterr\u00e2neo do Bucho', 29, 197, 636),
+              ('Estande de Tiro', 29, 215, 636), ('Subterr\u00e2neo do Butch', 29, 229, 636)],
+    'mansion': [('Mans\u00e3o', 29, 192, 516)],
+    'club': [('Clube', 29, 192, 516)],
+}
+CARD_FONT = 'timesbd.ttf'
+CARD_FONT_SIZE = 80.0   # px na arte 1024 (altura de linha ~14 px no card 256, x4)
 
 
-def draw_club_photo(w=216, h=132):
-    """Arte propria: interior de boate (balcao, luzes, silhuetas)."""
-    im = Image.new('RGB', (w, h), (24, 12, 14))
-    d = ImageDraw.Draw(im)
-    # parede de fundo com gradiente quente
-    for y in range(h):
-        t = y / float(h)
-        c = (int(58 - 26 * t), int(26 - 12 * t), int(24 - 10 * t))
-        d.line([(0, y), (w, y)], fill=c)
-    # prateleiras de garrafas
-    for row in range(3):
-        y = 24 + row * 16
-        d.rectangle([8, y + 10, 150, y + 12], fill=(20, 12, 10))
-        for i in range(14):
-            x = 12 + i * 10
-            col = ((120 + (i * 37) % 90), (70 + (i * 23) % 60), (30 + (i * 13) % 40))
-            d.rectangle([x, y, x + 4, y + 10], fill=col)
-            d.rectangle([x + 1, y - 3, x + 3, y], fill=col)
-    # globos de luz quentes
-    for (gx, gy, r, col) in ((40, 16, 10, (240, 160, 70)), (104, 12, 12, (250, 190, 90)), (170, 20, 9, (230, 120, 60))):
-        d.ellipse([gx - r, gy - r, gx + r, gy + r], fill=col)
-    # balcao em perspectiva
-    d.polygon([(0, 96), (w, 78), (w, 104), (0, 120)], fill=(78, 34, 22))
-    d.polygon([(0, 96), (w, 78), (w, 82), (0, 101)], fill=(150, 84, 46))
-    d.polygon([(0, 120), (w, 104), (w, h), (0, h)], fill=(22, 10, 10))
-    # banquetas
-    for x in (28, 74, 122, 168):
-        d.rectangle([x - 2, 112, x + 2, h], fill=(12, 8, 8))
-        d.ellipse([x - 12, 102, x + 12, 114], fill=(40, 18, 16))
-    # silhuetas de clientes
-    for (px0, ph) in ((116, 58), (196, 66)):
-        d.ellipse([px0 - 8, 96 - ph, px0 + 8, 96 - ph + 18], fill=(16, 10, 12))
-        d.polygon([(px0 - 14, 96 - ph + 18), (px0 + 14, 96 - ph + 18), (px0 + 18, 124), (px0 - 18, 124)], fill=(16, 10, 12))
-    # leve brilho/poeira
-    px = np.array(im).astype(np.int16)
-    yy, xx = np.mgrid[0:h, 0:w]
-    v = 1.05 - 0.4 * (((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2)
-    px = np.clip(px * v[..., None], 0, 255).astype(np.uint8)
-    return Image.fromarray(px, 'RGB')
+def card_glyph(text, size):
+    """Glifo em 1024 px (supersampling 4x) como mascara L recortada no conteudo."""
+    ss = 4
+    f = ImageFont.truetype(font_path(CARD_FONT), max(4, int(round(size * ss))))
+    tmp = ImageDraw.Draw(Image.new('L', (4, 4)))
+    bb = tmp.textbbox((0, 0), text, font=f)
+    pad = 8 * ss
+    w = bb[2] - bb[0] + pad * 2
+    h = bb[3] - bb[1] + pad * 2
+    m = Image.new('L', (w, h), 0)
+    ImageDraw.Draw(m).text((pad - bb[0], pad - bb[1]), text, font=f, fill=255)
+    m = m.crop(m.getbbox())
+    fw = max(1, int(round(m.width / float(ss))))
+    fh = max(1, int(round(m.height / float(ss))))
+    return m.resize((fw, fh), Image.LANCZOS)
 
 
-def place_photo(img, photo, x0, y0, border=(10, 10, 12, 127)):
-    """Coloca a foto com uma moldura escura fina dentro da area do atlas."""
-    w, h = photo.size
-    d = ImageDraw.Draw(img)
-    d.rectangle([x0 - 2, y0 - 2, x0 + w + 1, y0 + h + 1], fill=border)
-    layer = Image.new('RGBA', (w, h))
-    layer.paste(photo.convert('RGBA'), (0, 0))
-    # alpha 127 e cantos: mantem retangular
-    img.paste(Image.alpha_composite(img.crop((x0, y0, x0 + w, y0 + h)), Image.merge('RGBA', (*photo.split(), Image.new('L', (w, h), 127)))), (x0, y0))
+def card_text_masks(texts, max_w):
+    """Mascaras RGBA (RGB branco, alpha 0..127) com escala unica para o card."""
+    base = [card_glyph(t, CARD_FONT_SIZE) for t in texts]
+    widest = max(m.width for m in base)
+    sc = min(1.0, max_w / float(widest))
+    size = CARD_FONT_SIZE * sc
+    out = []
+    for t in texts:
+        m = card_glyph(t, size)
+        if m.width > max_w:
+            m = m.resize((max_w, max(1, int(round(m.height * max_w / float(m.width))))), Image.LANCZOS)
+        a = np.clip(np.round(np.asarray(m, dtype=np.float32) * 127.0 / 255.0), 0, 127).astype(np.uint8)
+        rgba = np.zeros((a.shape[0], a.shape[1], 4), dtype=np.uint8)
+        rgba[..., :3] = 255
+        rgba[..., 3] = a
+        out.append(Image.fromarray(rgba, 'RGBA'))
+    return out
 
 
 def make_destinations(out_dir):
-    # --- 77729c31: Club Orchidea ---
-    img = blank(256, 256, BANNER_CLEAR)
-    place_photo(img, draw_club_photo(), 17, 15)
-    t = make_text('Club Orchidea', 'pala.ttf', 14.5, fill=(255, 255, 255, 111), stroke=0.8,
-                  stroke_fill=(40, 36, 34, 100), ss=5)
-    t = fit(t, max_w=130, max_h=14)
-    paste(img, t, 29, 191.5 - t.height / 2.0)
-    save_ui(img, out_dir, '77729c3164f0e5d-ce0dab6d6026ad9e-00002213.png')
-
-    # --- d62700eb: estande do Bucho / do Butch ---
-    img = blank(256, 256, BANNER_CLEAR)
-    place_photo(img, draw_range_photo(), 17, 15)
-    for (y0, who) in ((176, 'do Bucho'), (208, 'do Butch')):
-        l1 = make_text('Estande Subterrâneo', 'pala.ttf', 14.5, fill=(255, 255, 255, 111), stroke=0.8,
-                       stroke_fill=(40, 36, 34, 100), ss=5)
-        l1 = fit(l1, max_w=159, max_h=14)
-        l2 = make_text(who, 'pala.ttf', 14.5, fill=(255, 255, 255, 111), stroke=0.8,
-                       stroke_fill=(40, 36, 34, 100), ss=5)
-        l2 = fit(l2, max_w=159, max_h=14)
-        paste(img, l1, 29, y0 + 7.5 - l1.height / 2.0)
-        paste(img, l2, 29, y0 + 21.5 - l2.height / 2.0)
-    save_ui(img, out_dir, 'd62700ebb8591c2d-98789d6b978a4e48-00002213.png')
+    cards = (
+        ('cluborch', 'cluborch.png', '77729c3164f0e5d-ce0dab6d6026ad9e-00002213.png'),
+        ('range', 'range.png', 'd62700ebb8591c2d-98789d6b978a4e48-00002213.png'),
+        ('mansion', 'mansion.png', 'ec8842f917f40485-2ea4a25d2c97f469-00002213.png'),
+        ('club', 'club.png', '8e32d63bc67f4d4f-0d633d204d0a10bc-00002213.png'),
+    )
+    for key, src_name, out_name in cards:
+        src_path = os.path.join(CARD_SRC, src_name)
+        if not os.path.exists(src_path):
+            raise SystemExit('arte ausente: ' + src_path)
+        photo = Image.open(src_path).convert('RGB')
+        if photo.size != (864, 532):
+            raise SystemExit('arte com tamanho inesperado: %s (%r)' % (src_path, photo.size))
+        img = Image.new('RGBA', (1024, 1024), CARD_BG)
+        d = ImageDraw.Draw(img)
+        # painel branco (alpha 0) exatamente como no atlas original, em 4x
+        for (x0, y0, x1, y1) in CARD_PANELS[key]:
+            d.rectangle([x0 * 4, y0 * 4, x1 * 4 - 1, y1 * 4 - 1], fill=(255, 255, 255, 0))
+        # foto 4x em (68,60), alpha 127 uniforme
+        px0, py0 = CARD_PHOTO_BOX[0] * 4, CARD_PHOTO_BOX[1] * 4
+        img.paste(Image.merge('RGBA', (*photo.split(), Image.new('L', photo.size, 127))), (px0, py0))
+        # rotulos traduzidos como mascaras (RGB branco, alpha 0..127)
+        lines = CARD_TEXT[key]
+        masks = card_text_masks([t for (t, _, _, _) in lines], max(w for (_, _, _, w) in lines))
+        for (text, x, cy, max_w), mask in zip(lines, masks):
+            img.paste(mask, (x * 4, int(round(cy * 4 - mask.height / 2.0))))
+        save_ui(img, out_dir, out_name)
 
 
 # ---------------------------------------------------------------------------
