@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Dublagem pt-BR dos filmes: gravações de dubladores (pack\\vozes) têm prioridade sobre o TTS local (pack\\tts), fala a fala",
+        L"• Estúdio de gravação (gravacoes\\ESTUDIO.html): grava pelo microfone e salva B01_F01.wav direto em gravacoes\\ (Edge/Chrome)",
         L"• Importador scripts\\dub\\importar-gravacoes.ps1: converte WAVs B01_F01.wav para 48 kHz mono, corta silêncio e confere a duração-alvo",
-        L"• Roteiro de gravação (--roteiro) com 41 blocos, 324 falas, tempos e textos pt-BR; launcher 0.8.5 exporta PS2_VOICE_PACK e PS2_TTS_PACK",
-        L"• Prólogo EV1_4/1_01: 4 falas dubladas (gravadas ou TTS) e áudio original atenuado enquanto a fala toca; sem pack fica o áudio original",
+        L"• Dublagem pt-BR dos filmes: gravações de dubladores (pack\\vozes) têm prioridade sobre o TTS local (pack\\tts), fala a fala",
+        L"• Roteiro e estúdio (--roteiro / --estudio): 41 blocos, 324 falas; launcher 0.8.6 exporta PS2_VOICE_PACK e PS2_TTS_PACK",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

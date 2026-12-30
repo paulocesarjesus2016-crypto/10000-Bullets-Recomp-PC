@@ -11,6 +11,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dub\importar-gravacoes.ps1 -Fit
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dub\importar-gravacoes.ps1 -Status
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dub\importar-gravacoes.ps1 -Roteiro
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dub\importar-gravacoes.ps1 -Estudio
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dub\importar-gravacoes.ps1 -In "D:\gravacoes" -Only "1,2" -Force
 param(
     [string]$In = '',
@@ -22,8 +23,10 @@ param(
     [switch]$Status,
     [switch]$Roteiro,
     [switch]$Csv,
+    [switch]$Estudio,
     [string]$RoteiroHtml = '',
-    [string]$CsvArquivo = ''
+    [string]$CsvArquivo = '',
+    [string]$EstudioHtml = ''
 )
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'importar_gravacoes.py'
@@ -60,6 +63,9 @@ if ($Roteiro -or $RoteiroHtml) {
 }
 if ($Csv -or $CsvArquivo) {
     if ($CsvArquivo) { $a += @('--csv', $CsvArquivo) } else { $a += '--csv' }
+}
+if ($Estudio -or $EstudioHtml) {
+    if ($EstudioHtml) { $a += @('--estudio', $EstudioHtml) } else { $a += '--estudio' }
 }
 & $py @a
 exit $LASTEXITCODE

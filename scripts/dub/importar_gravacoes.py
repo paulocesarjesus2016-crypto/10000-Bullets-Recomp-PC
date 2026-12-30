@@ -16,12 +16,15 @@ Modos:
   --status          mostra a cobertura (falas gravadas por bloco)
   --roteiro [html]  gera o roteiro de gravacao (padrao gravacoes\\ROTEIRO.html)
   --csv [csv]       gera o roteiro em CSV (padrao gravacoes\\ROTEIRO.csv)
+  --estudio [html]  gera o estudio de gravacao no navegador (padrao gravacoes\\ESTUDIO.html):
+                    grava pelo microfone e salva B01_F01.wav direto em gravacoes\\
 
 Exemplos:
   python scripts\\dub\\importar_gravacoes.py
   python scripts\\dub\\importar_gravacoes.py --fit
   python scripts\\dub\\importar_gravacoes.py --status
   python scripts\\dub\\importar_gravacoes.py --roteiro
+  python scripts\\dub\\importar_gravacoes.py --estudio
   python scripts\\dub\\importar_gravacoes.py --in gravacoes --out pack\\vozes --only 1,2 --force
 """
 from __future__ import annotations
@@ -32,6 +35,7 @@ import datetime
 import html
 import json
 import math
+import os
 import re
 import struct
 import sys
@@ -47,6 +51,8 @@ DEFAULT_IN = ROOT / "gravacoes"
 DEFAULT_OUT = ROOT / "pack" / "vozes"
 DEFAULT_ROTEIRO = DEFAULT_IN / "ROTEIRO.html"
 DEFAULT_CSV = DEFAULT_IN / "ROTEIRO.csv"
+DEFAULT_ESTUDIO = DEFAULT_IN / "ESTUDIO.html"
+ESTUDIO_TEMPLATE = HERE / "estudio.html"
 
 TARGET_RATE = 48000
 PEAK = 0.85                    # mesmo pico do pack TTS (~-1,4 dBFS)
@@ -718,6 +724,36 @@ def do_csv(args, subs: dict, path: Path) -> int:
     return 0
 
 
+def do_estudio(args, subs: dict, path: Path) -> int:
+    out_dir = Path(args.out).resolve() if args.out else DEFAULT_OUT
+    rows = build_rows(subs, out_dir)
+    data_rows = [{
+        "sub": r["sub"], "i0": r["i0"], "line1": r["line1"], "file": r["file"],
+        "start": round(r["start"], 4), "end": round(r["end"], 4), "target": round(r["target"], 4),
+        "text": r["text"], "movies": r["movies"],
+    } for r in rows]
+    blocks = sorted(int(k) for k in subs.keys())
+    data = json.dumps({"rows": data_rows, "blocks": blocks}, ensure_ascii=False, separators=(",", ":"))
+    data = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    if not ESTUDIO_TEMPLATE.is_file():
+        raise SystemExit("template do estudio nao encontrado: %s" % ESTUDIO_TEMPLATE)
+    template = ESTUDIO_TEMPLATE.read_text(encoding="utf-8")
+    if "__DATA_JSON__" not in template or "__TTS_PREFIX__" not in template:
+        raise SystemExit("template do estudio invalido: %s" % ESTUDIO_TEMPLATE)
+    try:
+        rel = os.path.relpath((ROOT / "pack" / "tts").resolve(), path.resolve().parent).replace("\\", "/")
+    except ValueError:
+        rel = "../pack/tts"
+    out_html = (template.replace("__DATA_JSON__", data)
+                .replace("__TTS_PREFIX__", html.escape(rel, quote=True)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(out_html, encoding="utf-8", newline="\n")
+    n_rec = sum(1 for r in rows if r["recorded"])
+    print("[vozes] estudio gravado em %s (%d falas, %d blocos; %d ja em pack\\vozes)" % (
+        path, len(rows), len(blocks), n_rec))
+    return 0
+
+
 # --------------------------------------------------------------------------- main
 
 def main() -> int:
@@ -736,15 +772,19 @@ def main() -> int:
                     help="gera o roteiro de gravacao em HTML (padrao: gravacoes\\ROTEIRO.html)")
     ap.add_argument("--csv", nargs="?", const=str(DEFAULT_CSV), default=None, metavar="CSV",
                     help="gera o roteiro em CSV (padrao: gravacoes\\ROTEIRO.csv)")
+    ap.add_argument("--estudio", nargs="?", const=str(DEFAULT_ESTUDIO), default=None, metavar="HTML",
+                    help="gera o estudio de gravacao em HTML (padrao: gravacoes\\ESTUDIO.html)")
     args = ap.parse_args()
     if args.max_fit < 1.0 or args.max_fit > 2.0:
         raise SystemExit("--max-fit deve ficar entre 1.0 e 2.0")
     subs = load_texts(TEXT_JSON)
-    if args.roteiro is not None or args.csv is not None or args.status:
+    if args.roteiro is not None or args.csv is not None or args.estudio is not None or args.status:
         if args.roteiro is not None:
             do_roteiro(args, subs, Path(args.roteiro))
         if args.csv is not None:
             do_csv(args, subs, Path(args.csv))
+        if args.estudio is not None:
+            do_estudio(args, subs, Path(args.estudio))
         if args.status:
             do_status(args, subs)
         return 0

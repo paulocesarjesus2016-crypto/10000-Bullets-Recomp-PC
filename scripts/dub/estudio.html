@@ -1,0 +1,1238 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10.000 Bullets — Estúdio de gravação da dublagem pt-BR</title>
+<style>
+:root{
+  --bg:#0f1217;--panel:#161b22;--panel2:#1c232d;--line:#2b3543;--text:#e8eef5;--dim:#93a1b1;--faint:#6c7a8a;
+  --accent:#e8b23a;--red:#e5484d;--green:#3fb950;--amber:#d29922;--blue:#58a6ff;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font-family:'Segoe UI',Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.45}
+button{font:inherit;color:inherit}
+code{background:#222b36;border:1px solid #33404f;border-radius:4px;padding:1px 5px;font-size:.92em}
+.top{position:sticky;top:0;z-index:20;background:rgba(15,18,23,.97);border-bottom:1px solid var(--line);padding:10px 20px 8px;backdrop-filter:blur(6px)}
+.topRow{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;max-width:1500px;margin:0 auto}
+.brand h1{font-size:20px;margin:0;letter-spacing:.2px;white-space:nowrap}
+.brand h1 span{color:var(--accent);font-weight:600}
+.brand .sub{font-size:12px;color:var(--dim)}
+.progressBox{flex:1 1 260px;min-width:220px}
+.pbar{height:9px;background:#232c37;border-radius:99px;overflow:hidden;border:1px solid #303b49}
+.pbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2f81f7,#3fb950);transition:width .2s}
+.ptext{font-size:12px;color:var(--dim);margin-top:3px}
+.topActions{display:flex;gap:8px;flex-wrap:wrap}
+.btn{background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:7px 11px;font-size:13px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:#45566a;background:#222b36}
+.btn:disabled{opacity:.4;cursor:default}
+.btn.primary{background:#1f3a2b;border-color:#2f6b46;color:#c9f2d5}
+.btn.primary:hover{background:#24452f}
+.btn.gold{border-color:#6b5320;background:#2b2412;color:#f2d58a}
+.btn.gold:hover{background:#352c16}
+.micRow{max-width:1500px;margin:8px auto 0;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12px;color:var(--dim)}
+.micMeterWrap{width:120px;height:8px;background:#232c37;border-radius:99px;overflow:hidden;border:1px solid #303b49;display:inline-block;vertical-align:middle}
+.micMeter{display:block;height:100%;width:0;background:var(--green);transition:width .05s linear}
+.micMeter.ok{background:var(--green)}.micMeter.hot{background:var(--amber)}.micMeter.clip{background:var(--red)}
+.flash{font-weight:600;color:var(--blue)}
+.flash.ok{color:var(--green)}.flash.err{color:var(--red)}.flash.warn{color:var(--amber)}.flash.rec{color:var(--red)}
+main{max-width:1500px;margin:0 auto;padding:14px 20px 80px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px 16px;margin:0 0 12px;font-size:13px;color:#cfd9e4}
+.box summary{cursor:pointer;font-weight:600;color:var(--text)}
+.box ol{margin:8px 0 2px 20px;padding:0}.box li{margin:3px 0}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:0 0 12px;font-size:13px;color:var(--dim)}
+.toolbar input[type=text]{flex:1 1 260px;min-width:200px;background:var(--panel);border:1px solid var(--line);border-radius:7px;color:var(--text);padding:7px 10px;font:inherit}
+.toolbar label{display:inline-flex;gap:5px;align-items:center;cursor:pointer;white-space:nowrap}
+.shownCount{font-size:12px;color:var(--faint)}
+.block{margin:0 0 12px;border:1px solid var(--line);border-radius:9px;background:#12161c;overflow:hidden}
+.block>summary{list-style:none;cursor:pointer;display:flex;gap:12px;align-items:baseline;padding:9px 14px;background:#171d26;border-bottom:1px solid transparent}
+.block[open]>summary{border-bottom-color:var(--line)}
+.block>summary::-webkit-details-marker{display:none}
+.block>summary::before{content:'▸';color:var(--faint);width:10px;display:inline-block}
+.block[open]>summary::before{content:'▾'}
+.bnum{font-weight:700;font-size:15px;white-space:nowrap}
+.bmovies{color:var(--dim);font-size:12px;flex:1 1 auto}
+.bcount{font-size:12px;color:var(--dim);white-space:nowrap}
+.empty{padding:12px 16px;color:var(--faint);font-size:13px;margin:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(370px,1fr));gap:10px;padding:10px}
+.line{background:var(--panel);border:1px solid var(--line);border-left:3px solid #3c4856;border-radius:8px;padding:9px 11px 8px;outline:none}
+.line[hidden]{display:none}
+.line.selected{border-color:#4b6077;border-left-color:var(--blue);box-shadow:0 0 0 1px rgba(88,166,255,.35)}
+.line.has-take{border-left-color:var(--green)}
+.line.on-disk.has-take{border-left-color:var(--green)}
+.line.recording{border-left-color:var(--red);box-shadow:0 0 0 1px rgba(229,72,77,.45);background:#1b1619}
+.lhead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.fname{font-family:Consolas,monospace;font-size:13px;color:#c9d6e4}
+.badge{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;border-radius:99px;padding:2px 8px;white-space:nowrap}
+.badge.pending{background:#232c37;color:#8d9bae}
+.badge.ok{background:#173522;color:#7ee2a0}
+.badge.atencao{background:#3a2f14;color:#f0c75e}
+.badge.acima{background:#3b1a1d;color:#ff8c90}
+.badge.saved{background:#143042;color:#8ed0ff}
+.badge.recording{background:#4a1417;color:#ffb3b5}
+.times{font-size:11.5px;color:var(--faint);margin:2px 0 5px;font-variant-numeric:tabular-nums}
+.text{font-size:19px;font-weight:600;line-height:1.35;margin:4px 0 8px;color:#f4f8fc;overflow-wrap:anywhere}
+.timebar{position:relative;height:7px;border-radius:99px;overflow:hidden;margin:0 0 8px;
+  background:linear-gradient(to right,rgba(63,185,80,.25) 0,rgba(63,185,80,.25) 67%,rgba(210,153,34,.28) 67%,rgba(210,153,34,.28) 73.33%,rgba(229,72,77,.30) 73.33%,rgba(229,72,77,.30) 100%)}
+.timebar .fill{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--green);transition:width .08s linear}
+.timebar .fill.atencao{background:var(--amber)}
+.timebar .fill.acima{background:var(--red)}
+.timebar::after{content:'';position:absolute;left:66.67%;top:0;bottom:0;width:2px;background:rgba(255,255,255,.75)}
+.controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.controls .btn{padding:5px 9px;font-size:12.5px}
+.controls .btn.rec{background:#3a1719;border-color:#6b2a2e;color:#ffb9bb;font-weight:700}
+.controls .btn.rec:hover{background:#4a1c1f}
+.controls .btn.rec.stop{background:#5a1b1e;border-color:#a03338;color:#fff}
+.controls .btn.ref{color:var(--dim)}
+.takeinfo{font-size:11.5px;color:var(--dim);margin-left:2px}
+.line.recording .takeinfo{color:#ff9a9d}
+#selftestOut{white-space:pre-wrap;background:#000;color:#b6f2c4;padding:12px;margin:12px 20px;font-family:Consolas,monospace;font-size:13px;border:1px solid #2f6b46}
+@media (max-width:700px){
+  .cards{grid-template-columns:1fr}
+  .text{font-size:18px}
+  .top{position:static}
+}
+</style>
+</head>
+<body data-tts-prefix="__TTS_PREFIX__">
+<header class="top">
+  <div class="topRow">
+    <div class="brand">
+      <h1>10.000 Bullets <span>Estúdio de gravação</span></h1>
+      <div class="sub">41 blocos · 324 falas · grave com o microfone e salve como <code>B01_F01.wav</code> em <code>gravacoes\</code></div>
+    </div>
+    <div class="progressBox">
+      <div class="pbar"><i id="progBar"></i></div>
+      <div class="ptext" id="progText">0 de 324 falas gravadas</div>
+    </div>
+    <div class="topActions">
+      <button class="btn gold" id="btnDir" title="Escolha a pasta gravacoes da instalação para salvar os WAVs direto nela">Conectar pasta gravações</button>
+      <button class="btn" id="btnZip" title="Baixa um ZIP com todos os WAVs gravados no navegador">Baixar todas (.zip)</button>
+      <button class="btn primary" id="btnNext" title="Ir para a próxima fala sem gravação (ou Espaço para gravar a fala selecionada)">Próxima pendente</button>
+    </div>
+  </div>
+  <div class="micRow">
+    <span>Microfone: <span id="micState">desligado (ative clicando em Gravar)</span></span>
+    <span>Nível <span class="micMeterWrap"><i class="micMeter" id="micMeter"></i></span></span>
+    <span id="dirState">Nenhuma pasta conectada.</span>
+    <span class="flash" id="flash" role="status" aria-live="polite"></span>
+  </div>
+</header>
+<main>
+  <details class="box">
+    <summary>Como gravar (clique para abrir)</summary>
+    <ol>
+      <li>Use <b>Edge ou Chrome</b> e clique em <b>Conectar pasta gravações</b>, escolhendo a pasta <code>gravacoes</code> desta instalação. Cada gravação é salva direto nela com o nome da fala (ex.: <code>B01_F01.wav</code>). Se preferir, as gravações ficam guardadas no navegador e você usa <b>Baixar</b> / <b>Baixar todas (.zip)</b>.</li>
+      <li>Clique numa fala e aperte <b>● Gravar</b> (ou a tecla <b>Espaço</b>), leia o texto em voz alta e pare com <b>■ Parar</b> (ou <b>Espaço</b> de novo). <b>Esc</b> cancela a gravação em andamento. Grave de novo para substituir a mesma fala.</li>
+      <li>A barra de tempo mostra o alvo da legenda: até 100,5% = <span style="color:var(--green)">ok</span>; até 110% = <span style="color:var(--amber)">atenção</span>; acima disso = <span style="color:var(--red)">acima do alvo</span> (regrave mais curto ou use <code>-Fit</code> na importação). O corte de silêncio e a normalização são feitos pelo importador.</li>
+      <li>Use <b>Ref. TTS</b> para ouvir a referência antiga (<code>pack\tts</code>), se existir. O microfone não é reproduzido nos alto-falantes durante a gravação; use fone de ouvido para evitar eco e ruído.</li>
+      <li>No fim, na pasta do jogo, rode <code>powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dub\importar-gravacoes.ps1 -Fit</code> e confira com <code>... -Status</code>. Abra o jogo pelo launcher 0.8.5+: as gravações tocam no lugar do TTS, fala a fala.</li>
+    </ol>
+  </details>
+  <div class="toolbar">
+    <input type="text" id="filter" placeholder="Filtrar por texto, bloco, arquivo ou filme…">
+    <label><input type="checkbox" id="onlyPending"> só pendentes</label>
+    <label><input type="checkbox" id="onlyRecorded"> só gravadas</label>
+    <span class="shownCount" id="shownCount"></span>
+    <button class="btn" id="btnClear" title="Apaga só as gravações guardadas no navegador; não apaga WAVs da pasta gravacoes\">Limpar navegador</button>
+  </div>
+  <div id="blocks"></div>
+</main>
+<script id="data" type="application/json">__DATA_JSON__</script>
+<script id="pure">
+'use strict';
+const Pure = (() => {
+  function encodeWav(samples, sampleRate) {
+    const n = samples.length;
+    const buf = new ArrayBuffer(44 + n * 2);
+    const dv = new DataView(buf);
+    const w = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); w(8, 'WAVE');
+    w(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, sampleRate, true); dv.setUint32(28, sampleRate * 2, true);
+    dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    w(36, 'data'); dv.setUint32(40, n * 2, true);
+    let off = 44;
+    for (let i = 0; i < n; i++) {
+      let s = samples[i];
+      if (!(s === s)) s = 0;
+      if (s > 1) s = 1; else if (s < -1) s = -1;
+      dv.setInt16(off, Math.round(s * 32767), true);
+      off += 2;
+    }
+    return buf;
+  }
+
+  function statusFor(trimmed, target) {
+    if (!(target > 0)) return 'ok';
+    const r = trimmed / target;
+    if (r <= 1.005) return 'ok';
+    if (r <= 1.10) return 'atencao';
+    return 'acima';
+  }
+
+  // Mesmo corte e mesmos limiares do importador (scripts/dub/importar_gravacoes.py).
+  function analyzeTake(samples, sampleRate, target) {
+    const dur = samples.length / sampleRate;
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) { const a = Math.abs(samples[i]); if (a > peak) peak = a; }
+    if (!(peak > 0)) return { dur, peak: 0, trimmed: 0, ratio: 0, status: 'vazio' };
+    const thr = peak * Math.pow(10, -45 / 20);
+    let first = -1, last = -1;
+    for (let i = 0; i < samples.length; i++) {
+      if (Math.abs(samples[i]) > thr) { if (first < 0) first = i; last = i; }
+    }
+    const a = Math.max(0, first - Math.round(0.015 * sampleRate));
+    const b = Math.min(samples.length, last + 1 + Math.round(0.060 * sampleRate));
+    const trimmed = (b - a) / sampleRate;
+    return { dur, peak, trimmed, ratio: target > 0 ? trimmed / target : 0, status: statusFor(trimmed, target) };
+  }
+
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(u8) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  // ZIP sem compressao (metodo 0), nomes UTF-8; devolve Uint8Array.
+  function zipStore(files) {
+    const enc = new TextEncoder();
+    const chunks = [];
+    const central = [];
+    let offset = 0;
+    const now = new Date();
+    const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
+    const dosDate = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
+    for (const f of files) {
+      const name = enc.encode(f.name);
+      const data = f.data;
+      const crc = crc32(data);
+      const lh = new Uint8Array(30 + name.length);
+      const lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint16(8, 0, true);
+      lv.setUint16(10, dosTime, true); lv.setUint16(12, dosDate, true); lv.setUint32(14, crc, true);
+      lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true);
+      lv.setUint16(26, name.length, true); lv.setUint16(28, 0, true);
+      lh.set(name, 30);
+      chunks.push(lh, data);
+      const ch = new Uint8Array(46 + name.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true); cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+      cv.setUint16(28, name.length, true); cv.setUint16(30, 0, true); cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true); cv.setUint16(36, 0, true); cv.setUint32(38, 0, true); cv.setUint32(42, offset, true);
+      ch.set(name, 46);
+      central.push(ch);
+      offset += lh.length + data.length;
+    }
+    let cdSize = 0;
+    for (const c of central) cdSize += c.length;
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true); ev.setUint16(20, 0, true);
+    const out = new Uint8Array(offset + cdSize + 22);
+    let p = 0;
+    for (const c of chunks) { out.set(c, p); p += c.length; }
+    for (const c of central) { out.set(c, p); p += c.length; }
+    out.set(eocd, p);
+    return out;
+  }
+
+  return { encodeWav, statusFor, analyzeTake, crc32, zipStore };
+})();
+</script>
+<script id="app">
+'use strict';
+const DATA = JSON.parse(document.getElementById('data').textContent);
+const rows = DATA.rows;
+const blockList = DATA.blocks;
+const TTS_PREFIX = document.body.getAttribute('data-tts-prefix') || '../pack/tts';
+
+const $ = (s, el) => (el || document).querySelector(s);
+const fmt2 = (v) => Number(v).toFixed(2).replace('.', ',');
+const pad2 = (n) => String(n).padStart(2, '0');
+const keyOf = (sub, i0) => sub + ':' + i0;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const rowByKey = new Map();
+const cardByKey = new Map();
+const blockEls = new Map();
+for (const r of rows) rowByKey.set(keyOf(r.sub, r.i0), r);
+
+const state = {
+  takes: new Map(),
+  onDisk: new Set(),
+  dir: null,
+  pendingDir: null,
+  selected: null,
+  rec: null,
+  audioCtx: null,
+  micStream: null,
+  micReady: false,
+  analyser: null,
+  player: null,
+  ref: null,
+  dbOk: false,
+};
+
+// ------------------------------------------------------------------ IndexedDB
+const DB_NAME = 'bullets-estudio';
+const DB_VER = 1;
+function openDb() {
+  return new Promise((res, rej) => {
+    if (!window.indexedDB) { rej(new Error('IndexedDB indisponível')); return; }
+    let done = false;
+    const finish = (ok, value) => {
+      if (done) { if (ok) { try { value.close(); } catch (e) {} } return; }
+      done = true;
+      clearTimeout(timer);
+      if (ok) res(value); else rej(value);
+    };
+    const timer = setTimeout(() => finish(false, new Error('IndexedDB sem resposta')), 2000);
+    let rq;
+    try { rq = indexedDB.open(DB_NAME, DB_VER); }
+    catch (e) { finish(false, e); return; }
+    rq.onupgradeneeded = () => {
+      const db = rq.result;
+      if (!db.objectStoreNames.contains('takes')) db.createObjectStore('takes', { keyPath: 'key' });
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+    };
+    rq.onsuccess = () => finish(true, rq.result);
+    rq.onerror = () => finish(false, rq.error || new Error('IndexedDB'));
+  });
+}
+async function idbPut(store, val, key) {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, 'readwrite');
+    if (key === undefined) tx.objectStore(store).put(val); else tx.objectStore(store).put(val, key);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error || new Error('IndexedDB'));
+  });
+}
+async function idbGet(store, key) {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, 'readonly');
+    const rq = tx.objectStore(store).get(key);
+    rq.onsuccess = () => res(rq.result);
+    rq.onerror = () => rej(rq.error || new Error('IndexedDB'));
+  });
+}
+async function idbClear(store) {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).clear();
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error || new Error('IndexedDB'));
+  });
+}
+async function idbDelete(store, key) {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error || new Error('IndexedDB'));
+  });
+}
+
+// ------------------------------------------------------------------ UI
+function flash(msg, kind) {
+  const el = $('#flash');
+  el.textContent = msg || '';
+  el.className = 'flash ' + (kind || '');
+  el.title = msg || '';
+}
+function statusText(take) {
+  const pct = Math.round((take.ratio - 1) * 100);
+  const sign = pct >= 0 ? '+' : '';
+  if (take.status === 'ok') return 'ok';
+  if (take.status === 'atencao') return 'atenção (' + sign + pct + '% do alvo)';
+  return 'acima do alvo (' + sign + pct + '%)';
+}
+function makeCard(r) {
+  const key = keyOf(r.sub, r.i0);
+  const el = document.createElement('article');
+  el.className = 'line';
+  el.id = 'ln-' + r.sub + '-' + r.i0;
+  el.dataset.key = key;
+  el.tabIndex = 0;
+  el.title = r.movies && r.movies.length ? 'Filme(s): ' + r.movies.join(', ') : '';
+  el.innerHTML =
+    '<div class="lhead"><span class="fname">' + esc(r.file) + '</span><span class="badge pending" data-role="badge">pendente</span></div>' +
+    '<div class="times">Início ' + fmt2(r.start) + ' s · Fim ' + fmt2(r.end) + ' s · Alvo ' + fmt2(r.target) + ' s</div>' +
+    '<p class="text">' + esc(r.text) + '</p>' +
+    '<div class="timebar" data-role="bar"><i class="fill"></i></div>' +
+    '<div class="controls">' +
+      '<button class="btn rec" data-act="rec" title="Gravar esta fala (Espaço)">● Gravar</button>' +
+      '<button class="btn play" data-act="play" disabled>▶ Ouvir</button>' +
+      '<button class="btn dl" data-act="dl" disabled title="Baixar o WAV gravado no navegador">Baixar</button>' +
+      '<button class="btn ref" data-act="ref" title="Ouvir a referência TTS antiga (pack\\tts), se existir">Ref. TTS</button>' +
+      '<span class="takeinfo" data-role="info">sem gravação</span>' +
+    '</div>';
+  cardByKey.set(key, el);
+  return el;
+}
+function buildUI() {
+  const root = $('#blocks');
+  const bySub = new Map();
+  for (const r of rows) { if (!bySub.has(r.sub)) bySub.set(r.sub, []); bySub.get(r.sub).push(r); }
+  for (const sub of blockList) {
+    const subRows = bySub.get(sub) || [];
+    const det = document.createElement('details');
+    det.className = 'block';
+    det.dataset.sub = sub;
+    const movies = subRows.length ? subRows[0].movies : [];
+    const label = movies.length ? movies.join(', ') : (subRows.length ? '(sem filme mapeado)' : 'sem falas no filme');
+    const sum = document.createElement('summary');
+    sum.innerHTML = '<span class="bnum">Bloco ' + pad2(sub) + '</span><span class="bmovies">' + esc(label) +
+      '</span><span class="bcount" data-role="bcount"></span>';
+    det.appendChild(sum);
+    if (!subRows.length) {
+      const p = document.createElement('p');
+      p.className = 'empty';
+      p.textContent = 'Este bloco não tem falas (sem legenda no filme).';
+      det.appendChild(p);
+    } else {
+      const grid = document.createElement('div');
+      grid.className = 'cards';
+      for (const r of subRows) grid.appendChild(makeCard(r));
+      det.appendChild(grid);
+    }
+    if (sub === 1) det.open = true;
+    blockEls.set(sub, det);
+    root.appendChild(det);
+  }
+}
+function updateBlockCount(sub) {
+  const det = blockEls.get(sub);
+  if (!det) return;
+  const subRows = rows.filter((r) => r.sub === sub);
+  const done = subRows.filter((r) => isDone(keyOf(r.sub, r.i0))).length;
+  const el = det.querySelector('[data-role=bcount]');
+  if (el) el.textContent = subRows.length ? done + ' / ' + subRows.length + ' gravada(s)' : 'sem falas';
+}
+function isDone(key) { return state.takes.has(key) || state.onDisk.has(key); }
+function setRecButton(card, on) {
+  const b = card.querySelector('[data-act=rec]');
+  if (!b) return;
+  b.textContent = on ? '■ Parar' : '● Gravar';
+  b.classList.toggle('stop', on);
+  b.title = on ? 'Parar e salvar esta fala (Espaço)' : 'Gravar esta fala (Espaço)';
+}
+function refreshCard(key) {
+  const card = cardByKey.get(key);
+  const row = rowByKey.get(key);
+  if (!card || !row) return;
+  const take = state.takes.get(key);
+  const disk = state.onDisk.has(key);
+  const badge = card.querySelector('[data-role=badge]');
+  const info = card.querySelector('[data-role=info]');
+  const fill = card.querySelector('.timebar .fill');
+  const btnPlay = card.querySelector('[data-act=play]');
+  const btnDl = card.querySelector('[data-act=dl]');
+  card.classList.toggle('has-take', !!take);
+  card.classList.toggle('on-disk', disk);
+  if (state.rec && state.rec.key === key) {
+    badge.textContent = 'gravando…';
+    badge.className = 'badge recording';
+  } else if (take) {
+    badge.textContent = disk ? 'gravada · salva' : 'gravada · navegador';
+    badge.className = 'badge ' + take.status + (disk ? ' saved' : '');
+    const ratio = take.ratio || 0;
+    fill.style.width = (Math.min(ratio / 1.5, 1) * 100) + '%';
+    fill.className = 'fill ' + take.status;
+    btnPlay.disabled = false;
+    btnDl.disabled = false;
+    btnPlay.textContent = '▶ Ouvir';
+    info.textContent = fmt2(take.dur) + ' s gravados · ' + fmt2(take.trimmed) + ' s após corte · ' + statusText(take) +
+      (disk ? ' · salvo em gravacoes\\' : ' · só no navegador');
+  } else if (disk) {
+    badge.textContent = 'na pasta';
+    badge.className = 'badge saved';
+    fill.style.width = '0%';
+    fill.className = 'fill';
+    btnPlay.disabled = true;
+    btnDl.disabled = true;
+    info.textContent = 'WAV já existe em gravacoes\\ (sem prévia no navegador)';
+  } else {
+    badge.textContent = 'pendente';
+    badge.className = 'badge pending';
+    fill.style.width = '0%';
+    fill.className = 'fill';
+    btnPlay.disabled = true;
+    btnDl.disabled = true;
+    btnPlay.textContent = '▶ Ouvir';
+    info.textContent = 'sem gravação';
+  }
+  updateBlockCount(row.sub);
+}
+function renderProgress() {
+  const total = rows.length;
+  let done = 0, folder = 0, browser = 0;
+  for (const r of rows) {
+    const k = keyOf(r.sub, r.i0);
+    if (isDone(k)) {
+      done++;
+      if (state.onDisk.has(k)) folder++;
+      if (state.takes.has(k)) browser++;
+    }
+  }
+  $('#progBar').style.width = (total ? done / total * 100 : 0) + '%';
+  $('#progText').textContent = done + ' de ' + total + ' falas gravadas' +
+    (done ? ' · ' + folder + ' na pasta' + (browser && browser !== folder ? ' · ' + browser + ' no navegador' : '') : '');
+  for (const sub of blockList) updateBlockCount(sub);
+}
+function select(key, scroll) {
+  if (!rowByKey.has(key)) return;
+  if (state.selected && cardByKey.get(state.selected)) cardByKey.get(state.selected).classList.remove('selected');
+  state.selected = key;
+  const card = cardByKey.get(key);
+  card.classList.add('selected');
+  if (scroll) {
+    const det = card.closest('details');
+    if (det) det.open = true;
+    if (card.hidden) {
+      $('#filter').value = '';
+      $('#onlyPending').checked = false;
+      $('#onlyRecorded').checked = false;
+      applyFilter();
+    }
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    try { card.focus({ preventScroll: true }); } catch (e) { card.focus(); }
+  }
+}
+function applyFilter() {
+  const q = $('#filter').value.trim().toLowerCase();
+  const onlyPending = $('#onlyPending').checked;
+  const onlyRec = $('#onlyRecorded').checked;
+  let shown = 0;
+  for (const r of rows) {
+    const k = keyOf(r.sub, r.i0);
+    const card = cardByKey.get(k);
+    const hay = (r.file + ' ' + r.text + ' bloco ' + r.sub + ' ' + r.movies.join(' ')).toLowerCase();
+    let ok = !q || hay.indexOf(q) >= 0;
+    const done = isDone(k);
+    if (onlyPending && done) ok = false;
+    if (onlyRec && !done) ok = false;
+    card.hidden = !ok;
+    if (ok) shown++;
+  }
+  for (const det of blockEls.values()) {
+    const lines = det.querySelectorAll('.line');
+    const hasLines = lines.length > 0;
+    const any = Array.from(lines).some((c) => !c.hidden);
+    det.hidden = hasLines ? !any : !!(q || onlyPending || onlyRec);
+    if (any && (q || onlyPending || onlyRec)) det.open = true;
+  }
+  $('#shownCount').textContent = shown === rows.length ? '' : shown + ' de ' + rows.length + ' falas visíveis';
+}
+function nextPending() {
+  const startIdx = state.selected ? rows.findIndex((r) => keyOf(r.sub, r.i0) === state.selected) : -1;
+  for (let step = 1; step <= rows.length; step++) {
+    const r = rows[(startIdx + step + rows.length) % rows.length];
+    const k = keyOf(r.sub, r.i0);
+    if (!isDone(k)) {
+      select(k, true);
+      flash('Próxima pendente: ' + r.file + ' — Espaço para gravar.', 'info');
+      return;
+    }
+  }
+  flash('Todas as ' + rows.length + ' falas já estão gravadas.', 'ok');
+}
+// ------------------------------------------------------------------ microfone
+async function ensureMic() {
+  if (state.micReady) {
+    if (state.audioCtx && state.audioCtx.state === 'suspended') { try { await state.audioCtx.resume(); } catch (e) {} }
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error('getUserMedia indisponível neste navegador (use Edge ou Chrome)');
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+  });
+  const AC = window.AudioContext || window.webkitAudioContext;
+  let ctx;
+  try { ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); }
+  catch (e) { ctx = new AC({ latencyHint: 'interactive' }); }
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const sink = ctx.createGain();
+  sink.gain.value = 0;
+  src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  src.connect(analyser);
+  proc.onaudioprocess = (ev) => {
+    const recNow = state.rec;
+    if (!recNow || !recNow.collect) return;
+    const inp = ev.inputBuffer.getChannelData(0);
+    const copy = new Float32Array(inp.length);
+    copy.set(inp);
+    recNow.chunks.push(copy);
+    let pk = recNow.peak;
+    for (let i = 0; i < inp.length; i++) { const a = Math.abs(inp[i]); if (a > pk) pk = a; }
+    recNow.peak = pk;
+  };
+  state.audioCtx = ctx; state.micStream = stream; state.analyser = analyser; state.micReady = true;
+  try { if (ctx.state === 'suspended') await ctx.resume(); } catch (e) {}
+  const track = stream.getAudioTracks()[0];
+  const label = track && track.label ? track.label : 'microfone';
+  $('#micState').textContent = label + ' · ' + ctx.sampleRate + ' Hz';
+  startMeter();
+}
+function startMeter() {
+  const buf = new Float32Array(state.analyser.fftSize);
+  const meter = $('#micMeter');
+  const tick = () => {
+    if (!state.analyser) return;
+    state.analyser.getFloatTimeDomainData(buf);
+    let sum = 0, pk = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = buf[i];
+      sum += v * v;
+      const a = Math.abs(v);
+      if (a > pk) pk = a;
+    }
+    const rms = Math.sqrt(sum / buf.length);
+    const lvl = Math.min(1, rms * 5);
+    meter.style.width = (lvl * 100).toFixed(1) + '%';
+    meter.className = 'micMeter ' + (pk > 0.98 ? 'clip' : lvl > 0.72 ? 'hot' : 'ok');
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// ------------------------------------------------------------------ gravacao
+function stopPlayback() {
+  if (!state.player) return;
+  const p = state.player;
+  state.player = null;
+  try { p.audio.pause(); p.audio.currentTime = 0; } catch (e) {}
+  const card = cardByKey.get(p.key);
+  const b = card && card.querySelector('[data-act=play]');
+  if (b) b.textContent = '▶ Ouvir';
+}
+function stopRef() {
+  if (!state.ref) return;
+  const r = state.ref;
+  state.ref = null;
+  try { r.audio.pause(); r.audio.currentTime = 0; } catch (e) {}
+}
+async function toggleRec(key) {
+  if (state.rec) {
+    if (state.rec.key === key) { stopRec(true); return; }
+    stopRec(true);
+  }
+  if (state.starting) return;
+  await startRec(key);
+}
+async function startRec(key) {
+  const row = rowByKey.get(key);
+  const card = cardByKey.get(key);
+  if (!row || !card || state.rec) return;
+  state.starting = true;
+  try {
+    await ensureMic();
+  } catch (err) {
+    state.starting = false;
+    const msg = err && err.name === 'NotAllowedError' ? 'permissão de microfone negada — autorize o microfone na barra do navegador' : (err.message || String(err));
+    flash('Microfone indisponível: ' + msg, 'err');
+    return;
+  }
+  state.starting = false;
+  if (state.rec) return;
+  stopPlayback(); stopRef();
+  const rec = { key, row, card, chunks: [], peak: 0, collect: true, raf: 0, t0: performance.now() };
+  state.rec = rec;
+  card.classList.add('recording');
+  setRecButton(card, true);
+  const badge = card.querySelector('[data-role=badge]');
+  badge.textContent = 'gravando…';
+  badge.className = 'badge recording';
+  const fill = card.querySelector('.timebar .fill');
+  fill.style.width = '0%'; fill.className = 'fill ok';
+  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  flash('Gravando ' + row.file + ' — leia o texto e pare com Espaço ou o botão.', 'rec');
+  rec.raf = requestAnimationFrame(tickRec);
+}
+function tickRec() {
+  const rec = state.rec;
+  if (!rec || !rec.collect) return;
+  const sr = state.audioCtx.sampleRate;
+  let n = 0;
+  for (const c of rec.chunks) n += c.length;
+  const elapsed = n / sr;
+  const target = rec.row.target;
+  const ratio = target > 0 ? elapsed / target : 0;
+  const st = jagStatus(ratio);
+  const fill = rec.card.querySelector('.timebar .fill');
+  fill.style.width = (Math.min(ratio / 1.5, 1) * 100) + '%';
+  fill.className = 'fill ' + st;
+  const info = rec.card.querySelector('[data-role=info]');
+  info.textContent = 'gravando… ' + fmt2(elapsed) + ' s / alvo ' + fmt2(target) + ' s' +
+    (st === 'acima' ? ' — passou de 110%, pare e regrave mais curto' : st === 'atencao' ? ' — atenção (>100,5%)' : '');
+  rec.raf = requestAnimationFrame(tickRec);
+}
+function jagStatus(ratio) {
+  if (ratio <= 1.005) return 'ok';
+  if (ratio <= 1.10) return 'atencao';
+  return 'acima';
+}
+function cancelRec() {
+  if (!state.rec) return;
+  stopRec(false);
+}
+function stopRec(save) {
+  const rec = state.rec;
+  if (!rec) return;
+  rec.collect = false;
+  cancelAnimationFrame(rec.raf);
+  state.rec = null;
+  rec.card.classList.remove('recording');
+  setRecButton(rec.card, false);
+  if (!save) {
+    refreshCard(rec.key);
+    flash('Gravação descartada.', 'info');
+    return;
+  }
+  const sr = state.audioCtx.sampleRate;
+  let n = 0;
+  for (const c of rec.chunks) n += c.length;
+  if (n < Math.round(0.2 * sr)) {
+    refreshCard(rec.key);
+    flash('Gravação curta demais (menos de 0,2 s) — nada foi salvo.', 'err');
+    return;
+  }
+  const samples = new Float32Array(n);
+  let off = 0;
+  for (const c of rec.chunks) { samples.set(c, off); off += c.length; }
+  const info = Pure.analyzeTake(samples, sr, rec.row.target);
+  if (!(info.peak > 0.008)) {
+    refreshCard(rec.key);
+    flash('Sem som detectado (pico ' + (info.peak * 100).toFixed(1) + '% do fundo de escala). Verifique o microfone e o volume de entrada.', 'err');
+    return;
+  }
+  const wav = Pure.encodeWav(samples, sr);
+  const blob = new Blob([wav], { type: 'audio/wav' });
+  const take = {
+    key: rec.key, file: rec.row.file, sub: rec.row.sub, i0: rec.row.i0, blob,
+    dur: info.dur, trimmed: info.trimmed, ratio: info.ratio, status: info.status, peak: info.peak,
+    ts: Date.now(), sr,
+  };
+  commitTake(take);
+}
+async function commitTake(take) {
+  const old = state.takes.get(take.key);
+  if (old && old.url) URL.revokeObjectURL(old.url);
+  take.url = URL.createObjectURL(take.blob);
+  state.takes.set(take.key, take);
+  stopPlayback();
+  refreshCard(take.key);
+  renderProgress();
+  let msg = 'Gravada ' + take.file + ' (' + fmt2(take.dur) + ' s; ' + statusText(take) + ').';
+  let kind = take.status === 'acima' ? 'warn' : 'ok';
+  let inBrowser = false;
+  try { await idbPut('takes', take); state.dbOk = true; inBrowser = true; }
+  catch (e) { state.dbOk = false; }
+  if (state.dir) {
+    try {
+      await writeToDir(take);
+      state.onDisk.add(take.key);
+      refreshCard(take.key);
+      renderProgress();
+      msg = 'Gravada ' + take.file + ' e salva em gravacoes\\ (' + fmt2(take.dur) + ' s; ' + statusText(take) + ').';
+      if (!inBrowser) msg += ' Obs.: o navegador não está guardando cópia (o arquivo na pasta é a que vale).';
+    } catch (e) {
+      msg += ' Mas não consegui salvar na pasta (' + (e.message || e) + '); use Baixar.';
+      kind = 'err';
+    }
+  } else if (inBrowser) {
+    msg += ' Está guardada no navegador; conecte a pasta gravacoes ou use Baixar.';
+  } else {
+    msg = 'Gravada ' + take.file + ' (' + fmt2(take.dur) + ' s; ' + statusText(take) + '), mas sem pasta conectada e sem armazenamento do navegador: use Baixar AGORA antes de fechar.';
+    kind = 'err';
+  }
+  flash(msg, kind);
+}
+function playTake(key) {
+  const take = state.takes.get(key);
+  const card = cardByKey.get(key);
+  if (!take || !card) return;
+  if (state.rec) return;
+  stopRef();
+  if (state.player && state.player.key === key) {
+    const a = state.player.audio;
+    const b = card.querySelector('[data-act=play]');
+    if (a.paused) { a.play().catch(() => {}); if (b) b.textContent = '⏸ Pausar'; }
+    else { a.pause(); if (b) b.textContent = '▶ Ouvir'; }
+    return;
+  }
+  stopPlayback();
+  const audio = new Audio(take.url);
+  state.player = { audio, key };
+  const b = card.querySelector('[data-act=play]');
+  if (b) b.textContent = '⏸ Pausar';
+  audio.onended = () => {
+    if (state.player && state.player.audio === audio) { state.player = null; if (b) b.textContent = '▶ Ouvir'; }
+  };
+  audio.onerror = () => { if (b) b.textContent = '▶ Ouvir'; flash('Não consegui tocar o WAV.', 'err'); };
+  audio.play().catch((err) => {
+    if (b) b.textContent = '▶ Ouvir';
+    flash('Não consegui tocar: ' + (err.message || err), 'err');
+  });
+}
+function playRef(key) {
+  const row = rowByKey.get(key);
+  if (!row) return;
+  stopPlayback(); stopRef();
+  const audio = new Audio(TTS_PREFIX + '/' + row.sub + '/' + row.i0 + '.wav');
+  state.ref = { audio, key };
+  audio.onended = () => { if (state.ref && state.ref.audio === audio) state.ref = null; };
+  audio.onerror = () => {
+    if (state.ref && state.ref.audio === audio) state.ref = null;
+    flash('Referência TTS não encontrada em "' + TTS_PREFIX + '" (pack\\tts ausente nesta pasta).', 'warn');
+  };
+  audio.play().catch(() => {});
+  flash('Tocando referência TTS de ' + row.file + ' (voz antiga, só para comparar).', 'info');
+}
+function triggerDownload(blob, name) {
+  const a = document.createElement('a');
+  const u = URL.createObjectURL(blob);
+  a.href = u; a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
+function downloadTake(key) {
+  const take = state.takes.get(key);
+  if (!take) { flash('Esta fala não tem gravação no navegador para baixar.', 'warn'); return; }
+  triggerDownload(take.blob, take.file);
+  flash('Baixando ' + take.file + ' — salve dentro de gravacoes\\.', 'ok');
+}
+async function downloadAllZip() {
+  const takes = Array.from(state.takes.values()).sort((a, b) => a.sub - b.sub || a.i0 - b.i0);
+  if (!takes.length) {
+    flash('Nenhuma gravação no navegador para baixar. Se os WAVs já estão em gravacoes\\, rode importar-gravacoes.ps1 -Fit.', 'warn');
+    return;
+  }
+  try {
+    const files = [];
+    for (const t of takes) files.push({ name: t.file, data: new Uint8Array(await t.blob.arrayBuffer()) });
+    const bytes = Pure.zipStore(files);
+    triggerDownload(new Blob([bytes], { type: 'application/zip' }), 'gravacoes-dublagem.zip');
+    flash('ZIP com ' + files.length + ' WAV(s) baixado (' + (bytes.length / 1048576).toFixed(2) + ' MB). Extraia dentro de gravacoes\\.', 'ok');
+  } catch (err) {
+    flash('Falha ao montar o ZIP: ' + (err.message || err), 'err');
+  }
+}
+
+// ------------------------------------------------------------------ pasta gravacoes
+async function writeToDir(take) {
+  if (!state.dir) throw new Error('sem pasta conectada');
+  const fh = await state.dir.getFileHandle(take.file, { create: true });
+  const w = await fh.createWritable();
+  await w.write(take.blob);
+  await w.close();
+}
+async function scanDir() {
+  state.onDisk = new Set();
+  if (!state.dir) return;
+  const re = /^b(?:loco)?[\s._-]*0*(\d+)[\s._-]*f(?:ala)?[\s._-]*0*(\d+)\.wav$/i;
+  try {
+    for await (const entry of state.dir.values()) {
+      if (entry.kind !== 'file') continue;
+      const m = re.exec(entry.name);
+      if (!m) continue;
+      const k = (+m[1]) + ':' + (+m[2] - 1);
+      if (rowByKey.has(k)) state.onDisk.add(k);
+    }
+  } catch (e) {
+    flash('Não consegui listar a pasta: ' + (e.message || e), 'err');
+  }
+  for (const r of rows) refreshCard(keyOf(r.sub, r.i0));
+}
+async function attachDir(handle) {
+  state.dir = handle;
+  state.pendingDir = null;
+  $('#btnDir').textContent = 'Trocar pasta';
+  $('#dirState').textContent = 'Pasta conectada: ' + handle.name + ' — gravações novas são salvas direto nela.';
+  await scanDir();
+  renderProgress();
+}
+async function connectDir() {
+  if (!window.showDirectoryPicker) {
+    flash('Este navegador não permite salvar direto em pasta; use Edge/Chrome ou Baixar os WAVs.', 'warn');
+    return;
+  }
+  try {
+    const h = await window.showDirectoryPicker({ id: 'bullets-gravacoes', mode: 'readwrite' });
+    try { await idbPut('kv', h, 'dir'); } catch (e) {}
+    await attachDir(h);
+    flash('Pasta conectada: ' + h.name + '. Novas gravações vão para ela como B01_F01.wav.', 'ok');
+    // Se havia takes só no navegador, oferece gravar na pasta agora.
+    const pend = Array.from(state.takes.values()).filter((t) => !state.onDisk.has(t.key));
+    if (pend.length) {
+      let saved = 0;
+      for (const t of pend) {
+        try { await writeToDir(t); state.onDisk.add(t.key); saved++; } catch (e) {}
+      }
+      if (saved) {
+        for (const r of rows) refreshCard(keyOf(r.sub, r.i0));
+        renderProgress();
+        flash(saved + ' gravação(ões) do navegador também foram salvas em ' + h.name + '.', 'ok');
+      }
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    flash('Não conectou a pasta: ' + (err.message || err), 'err');
+  }
+}
+async function restoreDir() {
+  const btn = $('#btnDir');
+  if (!window.showDirectoryPicker) {
+    btn.disabled = true;
+    $('#dirState').textContent = 'Salvamento direto indisponível neste navegador — use Baixar / Baixar todas (.zip).';
+    return;
+  }
+  let h = null;
+  try { h = await idbGet('kv', 'dir'); } catch (e) {}
+  if (!h) {
+    $('#dirState').textContent = 'Nenhuma pasta conectada — as gravações ficam no navegador até você baixar ou conectar gravacoes\\.';
+    return;
+  }
+  try {
+    const perm = await h.queryPermission({ mode: 'readwrite' });
+    if (perm === 'granted') {
+      await attachDir(h);
+      flash('Pasta reconectada: ' + h.name + '.', 'ok');
+    } else {
+      state.pendingDir = h;
+      btn.textContent = 'Reconectar pasta gravacoes';
+      $('#dirState').textContent = 'Pasta "' + h.name + '" usada antes: clique em Reconectar e autorize o acesso.';
+    }
+  } catch (e) {
+    $('#dirState').textContent = 'Nenhuma pasta conectada — as gravações ficam no navegador até você baixar ou conectar gravacoes\\.';
+  }
+}
+async function onDirButton() {
+  if (state.dir) { await connectDir(); return; }
+  if (state.pendingDir) {
+    try {
+      const p = await state.pendingDir.requestPermission({ mode: 'readwrite' });
+      if (p === 'granted') {
+        await attachDir(state.pendingDir);
+        flash('Pasta reconectada: ' + state.dir.name + '.', 'ok');
+        return;
+      }
+    } catch (e) {}
+  }
+  await connectDir();
+}
+function clearTakes() {
+  if (!state.takes.size) { flash('Nenhuma gravação guardada no navegador.', 'info'); return; }
+  if (!window.confirm('Apagar ' + state.takes.size + ' gravação(ões) guardadas no navegador? Os WAVs já salvos na pasta gravacoes\\ NÃO são apagados.')) return;
+  stopPlayback(); stopRef();
+  for (const t of state.takes.values()) if (t.url) URL.revokeObjectURL(t.url);
+  state.takes.clear();
+  idbClear('takes').catch(() => {});
+  for (const r of rows) refreshCard(keyOf(r.sub, r.i0));
+  renderProgress();
+  flash('Gravações do navegador apagadas (os arquivos da pasta continuam).', 'ok');
+}
+async function loadTakes() {
+  try {
+    const db = await openDb();
+    const list = await new Promise((res, rej) => {
+      const tx = db.transaction('takes', 'readonly');
+      const rq = tx.objectStore('takes').getAll();
+      rq.onsuccess = () => res(rq.result || []);
+      rq.onerror = () => rej(rq.error || new Error('IndexedDB'));
+    });
+    for (const t of list) {
+      if (!t || !t.key || !t.blob || !rowByKey.has(t.key)) continue;
+      t.url = URL.createObjectURL(t.blob);
+      state.takes.set(t.key, t);
+    }
+    state.dbOk = true;
+  } catch (e) {
+    state.dbOk = false;
+  }
+}
+
+// ------------------------------------------------------------------ eventos / init
+function bindEvents() {
+  const root = $('#blocks');
+  root.addEventListener('click', (e) => {
+    const card = e.target.closest('.line');
+    if (!card) return;
+    const key = card.dataset.key;
+    try { card.focus({ preventScroll: true }); } catch (err) {}
+    select(key, false);
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    if (act === 'rec') toggleRec(key);
+    else if (act === 'play') playTake(key);
+    else if (act === 'dl') downloadTake(key);
+    else if (act === 'ref') playRef(key);
+  });
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const tag = t && t.tagName ? t.tagName : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) {
+      if (e.key === 'Escape') t.blur();
+      return;
+    }
+    if (e.code === 'Space') {
+      if (t && t.tagName === 'BUTTON') return; // o proprio botao ja trata o clique
+      e.preventDefault();
+      const key = state.rec ? state.rec.key : state.selected;
+      if (key) toggleRec(key);
+      else flash('Selecione uma fala primeiro (clique num cartao).', 'warn');
+    } else if (e.key === 'Escape') {
+      if (state.rec) cancelRec();
+    }
+  });
+  $('#btnDir').addEventListener('click', onDirButton);
+  $('#btnZip').addEventListener('click', downloadAllZip);
+  $('#btnNext').addEventListener('click', nextPending);
+  const btnClear = $('#btnClear');
+  if (btnClear) btnClear.addEventListener('click', clearTakes);
+  $('#filter').addEventListener('input', applyFilter);
+  $('#onlyPending').addEventListener('change', () => {
+    if ($('#onlyPending').checked) $('#onlyRecorded').checked = false;
+    applyFilter();
+  });
+  $('#onlyRecorded').addEventListener('change', () => {
+    if ($('#onlyRecorded').checked) $('#onlyPending').checked = false;
+    applyFilter();
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (state.rec) { e.preventDefault(); e.returnValue = ''; }
+  });
+}
+
+// ------------------------------------------------------------------ selftest (hashtag #selftest)
+function runSelfTest() {
+  const lines = [];
+  let pass = 0, fail = 0;
+  const ok = (name, cond, extra) => {
+    lines.push((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' - ' + extra : ''));
+    if (cond) pass++; else fail++;
+  };
+  try {
+    ok('dados (324 falas, 41 blocos, indices unicos)',
+      rows.length === 324 && blockList.length === 41 && rowByKey.size === 324 && blockList[0] === 1 && blockList[40] === 41,
+      rows.length + ' falas, ' + blockList.length + ' blocos');
+    const minTarget = Math.min.apply(null, rows.map((r) => r.target));
+    ok('dados (alvos e arquivos validos)',
+      rows.every((r) => r.target > 0.1 && /^B\d\d_F\d\d\.wav$/.test(r.file) && r.text.length > 0) && rows.filter((r) => r.sub === 34).length === 0,
+      'alvo minimo ' + minTarget.toFixed(2) + ' s');
+
+    const sr = 48000;
+    const s = new Float32Array(100);
+    for (let i = 0; i < 100; i++) s[i] = Math.sin(2 * Math.PI * 440 * i / sr) * 0.85;
+    const ab = Pure.encodeWav(s, sr);
+    const dv = new DataView(ab);
+    const tag = (o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
+    ok('encodeWav (cabecalho RIFF/WAVE/fmt/data)',
+      tag(0) === 'RIFF' && dv.getUint32(4, true) === 236 && tag(8) === 'WAVE' && tag(12) === 'fmt ' &&
+      dv.getUint32(16, true) === 16 && dv.getUint16(20, true) === 1 && dv.getUint16(22, true) === 1 &&
+      dv.getUint32(24, true) === 48000 && dv.getUint32(28, true) === 96000 && dv.getUint16(32, true) === 2 &&
+      dv.getUint16(34, true) === 16 && tag(36) === 'data' && dv.getUint32(40, true) === 200 && ab.byteLength === 244,
+      ab.byteLength + ' bytes');
+    let maxdiff = 0;
+    for (let i = 0; i < 100; i++) {
+      const got = dv.getInt16(44 + i * 2, true) / 32767;
+      maxdiff = Math.max(maxdiff, Math.abs(got - s[i]));
+    }
+    ok('encodeWav (amostras PCM16 dentro de 1 LSB)', maxdiff <= 1.0001 / 32767, 'erro max ' + maxdiff.toExponential(2));
+    const loud = new Float32Array([2, -2, NaN, 0.5]);
+    const lv = new DataView(Pure.encodeWav(loud, 8000));
+    ok('encodeWav (clamp e NaN)',
+      lv.getInt16(44, true) === 32767 && lv.getInt16(46, true) === -32767 && lv.getInt16(48, true) === 0 && lv.getInt16(50, true) === 16384);
+
+    const n = sr * 2.5;
+    const sig = new Float32Array(n);
+    const a0 = Math.round(0.5 * sr), a1 = Math.round(1.5 * sr);
+    for (let i = a0; i < a1; i++) sig[i] = 0.5 * Math.sin(2 * Math.PI * 300 * i / sr);
+    const an = Pure.analyzeTake(sig, sr, 1.10);
+    const expTrim = 1.0 + 0.015 + 0.060;
+    ok('analyzeTake (corte -45 dB + 15/60 ms)',
+      Math.abs(an.dur - 2.5) < 1e-6 && Math.abs(an.trimmed - expTrim) < 0.002 && Math.abs(an.peak - 0.5) < 0.001 &&
+      Math.abs(an.ratio - expTrim / 1.10) < 0.001 && an.status === 'ok',
+      'dur ' + an.dur.toFixed(3) + ' s, cortado ' + an.trimmed.toFixed(3) + ' s, status ' + an.status);
+    ok('limiares de status (100,5% e 110%)',
+      Pure.statusFor(1.0, 1.0) === 'ok' && Pure.statusFor(1.005, 1.0) === 'ok' && Pure.statusFor(1.006, 1.0) === 'atencao' &&
+      Pure.statusFor(1.10, 1.0) === 'atencao' && Pure.statusFor(1.101, 1.0) === 'acima');
+    const anOver = Pure.analyzeTake(sig, sr, 0.85);
+    ok('analyzeTake (acima do alvo)', anOver.status === 'acima' && anOver.ratio > 1.10, 'ratio ' + anOver.ratio.toFixed(3));
+    const anQuiet = new Float32Array(sr);
+    anQuiet[100] = 0.02;
+    const q = Pure.analyzeTake(anQuiet, sr, 1.0);
+    ok('analyzeTake (limiar relativo ao pico, nao absoluto)',
+      q.status === 'ok' && Math.abs(q.peak - 0.02) < 1e-6 && q.trimmed > 0.05 && q.trimmed < 0.1, 'trim ' + q.trimmed.toFixed(3) + ' s');
+    const anSilent = Pure.analyzeTake(new Float32Array(sr), sr, 1.0);
+    ok('analyzeTake (silencio)', anSilent.peak === 0 && anSilent.status === 'vazio' && anSilent.trimmed === 0);
+
+    const c = Pure.crc32(new TextEncoder().encode('123456789'));
+    ok('crc32 (vetor 123456789 = CBF43926)', c === 0xCBF43926, '0x' + c.toString(16));
+
+    const zip = Pure.zipStore([
+      { name: 'B01_F01.wav', data: new Uint8Array(ab) },
+      { name: 'B01_F02.wav', data: new Uint8Array([1, 2, 3, 4, 5]) },
+    ]);
+    const zv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const eocd = zip.length - 22;
+    const cdOff = zv.getUint32(eocd + 16, true);
+    const cdSize = zv.getUint32(eocd + 12, true);
+    ok('zipStore (assinaturas local/central/EOCD)',
+      zv.getUint32(0, true) === 0x04034b50 && zv.getUint32(eocd, true) === 0x06054b50 &&
+      zv.getUint32(cdOff, true) === 0x02014b50 && zv.getUint16(eocd + 10, true) === 2 && cdOff + cdSize === eocd,
+      zip.length + ' bytes');
+    ok('zipStore (CRC do primeiro arquivo)', zv.getUint32(14, true) === Pure.crc32(new Uint8Array(ab)));
+  } catch (err) {
+    lines.push('FAIL excecao - ' + (err && err.stack ? err.stack : err));
+    fail++;
+  }
+  const pre = document.createElement('pre');
+  pre.id = 'selftestOut';
+  pre.textContent = lines.join('\n') + '\nRESULT ' + pass + ' passed, ' + fail + ' failed';
+  document.body.appendChild(pre);
+  document.title = 'SELFTEST ' + pass + ' passed, ' + fail + ' failed';
+}
+
+async function runUiSelfTest() {
+  const lines = [];
+  let pass = 0, fail = 0;
+  const ok = (name, cond, extra) => {
+    lines.push((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' - ' + extra : ''));
+    if (cond) pass++; else fail++;
+  };
+  const key = '1:0';
+  let take = null;
+  try {
+    const row = rowByKey.get(key);
+    const sr = 48000, n = sr;
+    const sig = new Float32Array(n);
+    for (let i = 0; i < n; i++) sig[i] = 0.5 * Math.sin(2 * Math.PI * 300 * i / sr);
+    const info = Pure.analyzeTake(sig, sr, row.target);
+    const blob = new Blob([Pure.encodeWav(sig, sr)], { type: 'audio/wav' });
+    take = {
+      key, file: row.file, sub: row.sub, i0: row.i0, blob,
+      dur: info.dur, trimmed: info.trimmed, ratio: info.ratio, status: info.status, peak: info.peak, ts: Date.now(), sr,
+    };
+    take.url = URL.createObjectURL(blob);
+    state.takes.set(key, take);
+    refreshCard(key);
+    renderProgress();
+    const card = cardByKey.get(key);
+    ok('UI card gravado', card.querySelector('[data-role=badge]').textContent === 'gravada · navegador' &&
+      card.querySelector('[data-act=play]').disabled === false && card.querySelector('[data-act=dl]').disabled === false,
+      card.querySelector('[data-role=badge]').textContent);
+    ok('UI progresso', $('#progText').textContent.indexOf('1 de 324 falas gravadas') === 0, $('#progText').textContent);
+    ok('UI contagem do bloco', blockEls.get(1).querySelector('[data-role=bcount]').textContent === '1 / 4 gravada(s)',
+      blockEls.get(1).querySelector('[data-role=bcount]').textContent);
+    ok('UI alvo 3,17 s -> status ok', take.status === 'ok' && info.ratio < 1.005 && Math.abs(info.trimmed - 1.0) < 0.02,
+      'cortado ' + info.trimmed.toFixed(3) + ' s, status ' + take.status);
+    $('#filter').value = 'sangue jorrando';
+    applyFilter();
+    let vis = rows.filter((r) => !cardByKey.get(keyOf(r.sub, r.i0)).hidden).length;
+    ok('UI filtro por texto', vis === 1, vis + ' visivel(is)');
+    $('#filter').value = '';
+    applyFilter();
+    select(key, false);
+    nextPending();
+    ok('UI proxima pendente pula a gravada', state.selected === '1:1', String(state.selected));
+    $('#onlyPending').checked = true;
+    applyFilter();
+    vis = rows.filter((r) => !cardByKey.get(keyOf(r.sub, r.i0)).hidden).length;
+    ok('UI filtro so pendentes', vis === 323 && card.hidden, vis + ' visivel(is)');
+    $('#onlyPending').checked = false;
+    $('#onlyRecorded').checked = true;
+    applyFilter();
+    vis = rows.filter((r) => !cardByKey.get(keyOf(r.sub, r.i0)).hidden).length;
+    ok('UI filtro so gravadas', vis === 1 && !card.hidden, vis + ' visivel(is)');
+    $('#onlyRecorded').checked = false;
+    applyFilter();
+    ok('UI bloco 34 sem falas visivel', blockEls.get(34).querySelectorAll('.line').length === 0 && !blockEls.get(34).hidden);
+    // IndexedDB: guarda e le de volta um Blob (persistencia do navegador)
+    const t2 = { key: '99:0', file: 'teste.wav', blob, dur: 1, status: 'ok' };
+    const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout ' + ms + ' ms')), ms))]);
+    try {
+      await withTimeout(idbPut('takes', t2), 2500);
+      const got = await withTimeout(idbGet('takes', '99:0'), 2500);
+      ok('IndexedDB roundtrip de Blob', !!(got && got.blob && got.blob.size === blob.size && got.file === 'teste.wav'),
+        got && got.blob ? got.blob.size + ' bytes' : 'sem retorno');
+      await withTimeout(idbDelete('takes', '99:0'), 2500);
+    } catch (e) {
+      ok('IndexedDB roundtrip de Blob', false, 'indisponivel: ' + (e.message || e));
+    }
+  } catch (err) {
+    lines.push('FAIL excecao UI - ' + (err && err.stack ? err.stack : err));
+    fail++;
+  } finally {
+    if (take) {
+      URL.revokeObjectURL(take.url);
+      state.takes.delete(key);
+      refreshCard(key);
+      renderProgress();
+      $('#filter').value = '';
+      $('#onlyPending').checked = false;
+      $('#onlyRecorded').checked = false;
+      applyFilter();
+    }
+  }
+  try {
+    const pre = document.getElementById('selftestOut');
+    const txt = '\n--- UI ---\n' + lines.join('\n') + '\nUI RESULT ' + pass + ' passed, ' + fail + ' failed';
+    if (pre) pre.textContent += txt; else {
+      const p2 = document.createElement('pre'); p2.id = 'selftestOut'; p2.textContent = txt; document.body.appendChild(p2);
+    }
+    document.title = 'SELFTEST UI ' + pass + ' passed, ' + fail + ' failed';
+  } catch (e) {}
+}
+
+async function init() {
+  const selfTest = location.hash === '#selftest';
+  buildUI();
+  bindEvents();
+  if (!selfTest) {
+    await loadTakes();
+    for (const r of rows) refreshCard(keyOf(r.sub, r.i0));
+    await restoreDir();
+  }
+  renderProgress();
+  applyFilter();
+  if (!window.showDirectoryPicker) $('#btnDir').disabled = true;
+}
+if (location.hash === '#selftest') runSelfTest();
+init().then(() => {
+  if (location.hash === '#selftest') return runUiSelfTest();
+}).catch((err) => {
+  flash('Erro ao iniciar o estúdio: ' + (err && err.message ? err.message : err), 'err');
+  if (window.console && console.error) console.error(err);
+});
+
+</script>
+</body>
+</html>
