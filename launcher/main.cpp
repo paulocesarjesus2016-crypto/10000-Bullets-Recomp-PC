@@ -1732,10 +1732,10 @@ void App::drawCardUpdates(gd::Graphics& g, Painter& p) {
 
     p.text(innerL, 542.5f, *fCapMini_, col(0x8B97A7), L"NOVIDADES / CHANGELOG");
     static const wchar_t* const notes[4] = {
-        L"• Estúdio de gravação (gravacoes\\ESTUDIO.html): grava pelo microfone e salva B01_F01.wav direto em gravacoes\\ (Edge/Chrome)",
-        L"• Importador scripts\\dub\\importar-gravacoes.ps1: converte WAVs B01_F01.wav para 48 kHz mono, corta silêncio e confere a duração-alvo",
-        L"• Dublagem pt-BR dos filmes: gravações de dubladores (pack\\vozes) têm prioridade sobre o TTS local (pack\\tts), fala a fala",
-        L"• Roteiro e estúdio (--roteiro / --estudio): 41 blocos, 324 falas; launcher 0.8.6 exporta PS2_VOICE_PACK e PS2_TTS_PACK",
+        L"• Clonagem de voz local (scripts\\dub\\clonar-vozes.ps1): XTTS-v2 clona as vozes originais dos filmes e dubla os 41 blocos em pt-BR",
+        L"• Pack de vozes clonadas em pack\\vozes (324 falas): têm prioridade sobre o TTS local (pack\\tts), fala a fala",
+        L"• falas_dub.json adapta pronúncia e duração (nomes e falas curtas) sem mudar a legenda em pt-BR",
+        L"• Scripts versionados (clonar_vozes.py, qa_vozes.py, atalho .ps1 e requirements); modelos e WAVs ficam locais, fora do Git e do zip",
     };
     float ny = 555.5f;
     for (int i = 0; i < 4; ++i, ny += 14.4f) {

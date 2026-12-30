@@ -1,0 +1,26 @@
+# Dependencias da clonagem de voz (scripts\dub\clonar_vozes.py, XTTS-v2 local).
+# Testado com Python 3.12 no Windows x64 (GPU NVIDIA RTX 3060 12 GB, CUDA 12.8).
+#
+# 1) PyTorch com CUDA (ou CPU, se nao houver GPU NVIDIA):
+#    pip install torch==2.9.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+#    (sem GPU: use --index-url https://download.pytorch.org/whl/cpu)
+# 2) Depois:
+#    pip install -r scripts\dub\requirements-clonagem.txt
+#
+# O torchcodec e checado no import do coqui-tts; a versao 1.0.0 falhava ao carregar as DLLs
+# no Windows ("Could not load this library: ...libtorchcodec_image.dll"), por isso fica fixada
+# em 0.9.1. O carregamento dos WAVs de referencia e feito com soundfile (patch interno de
+# clonar_vozes.py), entao nao e preciso FFmpeg nem torchcodec para ler o audio.
+coqui-tts==0.29.0
+torchcodec==0.9.1
+soundfile==0.14.0
+numpy==2.5.5
+scipy==1.18.1
+speechbrain==1.1.2
+huggingface_hub==2.8.0
+
+# Opcional: QA do pack (scripts\dub\qa_vozes.py) com faster-whisper (ASR) + ECAPA (locutor).
+# O faster-whisper no Windows usa as DLLs CUDA do pip (cublas/cudnn) e PyAV para decodificar audio.
+faster-whisper==1.2.1
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.29.0.40
